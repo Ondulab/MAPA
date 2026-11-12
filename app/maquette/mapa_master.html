@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAPA Master — maquette d'interface</title>
+<style>
+:root{
+  --bg:#1e1e1e;--panel:#282828;--surface:#1a1a2a;--frame:#20202a;--border:#3a3a3a;
+  --text:#b8c4d0;--muted:#888;--hint:#55606f;--handle:#dcff3c;--hot:#fff;
+  --cyan:#00d9ff;--mag:#ff2ed0;--vio:#b44dff;--amb:#ffb020;--grn:#45ff8c;
+  --midi:#e0a24a;--red:#ff4d4d;--accent:#66cc88;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button{background:#2a2a2a;border:1px solid var(--border);border-radius:3px;height:22px;padding:0 8px;cursor:pointer}
+button:hover{background:#3a3a3a}
+button.on{background:var(--handle);color:#111;border-color:var(--handle);font-weight:600}
+button.warn{border-color:var(--red);color:var(--red)}
+button.learn{color:var(--midi);border-color:#5a4524}
+button.learn.armed{background:var(--midi);color:#111;animation:blink .6s infinite alternate}
+@keyframes blink{to{opacity:.45}}
+select,input[type=text],input[type=number]{background:#181820;border:1px solid var(--border);border-radius:3px;height:22px;padding:0 6px}
+input[type=range]{accent-color:var(--handle)}
+#app{display:grid;grid-template-rows:48px 1fr 128px;grid-template-columns:250px 1fr 290px;height:100vh}
+header{grid-column:1/4;display:flex;align-items:center;gap:10px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--border)}
+header .logo{font-size:22px;font-weight:700;letter-spacing:.5px;color:#eee}
+header .logo span{color:var(--handle)}
+header .proj{color:var(--muted);margin-right:8px}
+.seg{display:flex;border:1px solid var(--border);border-radius:3px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--border)}
+.seg button:last-child{border-right:0}
+#tc{font:600 18px/1 ui-monospace,Menlo,monospace;color:#eee;min-width:110px;text-align:center;background:#181820;padding:6px 8px;border-radius:3px}
+#tc.armed{color:var(--amb)}
+.spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:10px;background:#181820;border:1px solid var(--border);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.dot.ok{background:var(--grn)}.dot.warn{background:var(--amb)}.dot.bad{background:var(--red)}
+aside{background:var(--panel);border-right:1px solid var(--border);overflow:auto;padding:8px}
+#inspector{border-right:0;border-left:1px solid var(--border)}
+h3{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:#eee;margin:6px 0 6px;display:flex;align-items:center;gap:6px}
+h3 .count{color:var(--muted);font-weight:400}
+.node{display:grid;grid-template-columns:10px 1fr auto;gap:6px;align-items:center;padding:5px 6px;border-radius:3px;border:1px solid transparent;cursor:pointer;margin-bottom:2px}
+.node:hover{background:#303030}
+.node.sel{border-color:var(--handle);background:#2e3020}
+.node.flash{animation:flash .25s 6 alternate}
+@keyframes flash{to{background:var(--handle);color:#111}}
+.node .sw{width:10px;height:10px;border-radius:2px}
+.node .nm{font-weight:600;color:#ddd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node .sub{grid-column:2/4;color:var(--muted);font-size:10px;display:flex;gap:8px}
+.node .mini{width:46px;height:4px;background:#181820;border-radius:2px;overflow:hidden}
+.node .mini i{display:block;height:100%;background:var(--grn);width:0}
+.pending{border:1px dashed var(--amb);border-radius:4px;padding:6px;margin-bottom:6px;background:#2b2618}
+.pending .mac{font-family:ui-monospace,Menlo,monospace;color:var(--amb)}
+.pending .row{display:flex;gap:4px;margin-top:5px}
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.tabs{display:flex;gap:2px;padding:6px 8px 0;background:var(--bg);border-bottom:1px solid var(--border)}
+.tabs button{border-bottom:0;border-radius:3px 3px 0 0;height:26px;padding:0 14px;background:#232323}
+.tabs button.on{background:var(--panel);color:var(--handle);border-color:var(--border);font-weight:600}
+.view{flex:1;min-height:0;display:none;position:relative}
+.view.on{display:flex;flex-direction:column}
+#planWrap{flex:1;min-height:0;position:relative;background:var(--frame)}
+#plan{position:absolute;inset:0;width:100%;height:100%;cursor:default;touch-action:none}
+.planbar{display:flex;gap:8px;align-items:center;padding:6px 8px;background:var(--panel);border-bottom:1px solid var(--border);flex-wrap:wrap}
+.planbar label{display:flex;align-items:center;gap:4px;color:var(--muted)}
+.overlay-hint{position:absolute;left:10px;bottom:8px;color:var(--hint);pointer-events:none}
+#mixer{flex:1;display:flex;gap:6px;padding:10px;overflow-x:auto;background:var(--frame)}
+.strip{flex:0 0 86px;background:var(--panel);border:1px solid var(--border);border-radius:4px;display:flex;flex-direction:column;align-items:center;padding:0 0 6px;gap:5px}
+.strip.sel{border-color:var(--handle)}
+.strip .hdr{width:100%;padding:4px;text-align:center;font-weight:700;color:#111;border-radius:3px 3px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.strip .fz{display:flex;gap:6px;height:200px;align-items:stretch}
+.strip .meter{width:8px;background:#181820;border-radius:2px;position:relative;overflow:hidden}
+.strip .meter i{position:absolute;left:0;right:0;bottom:0;height:0;background:linear-gradient(to top,var(--grn) 0 70%,var(--amb) 70% 90%,var(--red) 90%) bottom/100% 200px no-repeat}
+.strip input.fader{writing-mode:vertical-lr;direction:rtl;width:22px;height:200px;margin:0}
+.strip .db{font:600 11px ui-monospace,Menlo,monospace;color:#eee}
+.strip .btns{display:flex;gap:3px}
+.strip .btns button{padding:0 6px;height:20px}
+.strip .ms-m.on{background:var(--red);border-color:var(--red);color:#111}
+.strip .ms-s.on{background:var(--amb);border-color:var(--amb);color:#111}
+.strip .small{width:76px;font-size:10px;color:var(--muted);text-align:center}
+.strip .small input{width:76px}
+.strip.master .hdr{background:#eee}
+.strip .off{color:var(--red);font-size:10px}
+.tablewrap{flex:1;overflow:auto;padding:10px;background:var(--frame)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #2c2c34}
+th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:10px;letter-spacing:.6px}
+.bar{width:140px;height:8px;background:#181820;border-radius:4px;overflow:hidden;display:inline-block;vertical-align:middle}
+.bar i{display:block;height:100%;background:var(--cyan);width:0}
+.st-ok{color:var(--grn)}.st-miss{color:var(--amb)}.st-up{color:var(--cyan)}
+.cue{display:grid;grid-template-columns:40px 1fr 80px 70px;gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:4px;margin-bottom:6px;background:var(--panel)}
+.cue.next{border-color:var(--handle)}
+.cue.done{opacity:.55}
+.cue .num{font:700 16px ui-monospace,Menlo,monospace;color:var(--handle)}
+.cue .ttl{font-weight:700;color:#ddd}
+.cue .dsc{color:var(--muted)}
+#go{height:44px;min-width:90px;font-size:18px;font-weight:800;background:var(--handle);color:#111;border-color:var(--handle)}
+.kv{display:grid;grid-template-columns:96px 1fr;gap:4px 8px;align-items:center;margin-bottom:10px}
+.kv .k{color:var(--muted)}
+.kv .v{color:#ddd;font-family:ui-monospace,Menlo,monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.kv input[type=text]{width:100%}
+.kv input[type=range]{width:100%}
+.btnrow{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 12px}
+.help{color:var(--muted);line-height:1.5}
+.help b{color:var(--text)}
+.help kbd{background:#181820;border:1px solid var(--border);border-radius:3px;padding:0 4px;font-family:ui-monospace,Menlo,monospace}
+footer{grid-column:1/4;background:#151519;border-top:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+footer .lh{display:flex;gap:10px;align-items:center;padding:3px 8px;background:var(--panel);color:var(--muted)}
+#log{flex:1;overflow:auto;padding:4px 8px;font:11px/1.45 ui-monospace,Menlo,monospace;color:#8fa0b4;white-space:pre}
+#log .to{color:var(--cyan)}#log .from{color:var(--grn)}#log .sys{color:var(--amb)}#log .midi{color:var(--midi)}
+.badge{font-size:10px;padding:0 5px;border-radius:3px;background:#3a3a3a;color:#ddd}
+.badge.real{background:var(--grn);color:#111}
+.swatches{display:flex;gap:3px;flex-wrap:wrap}
+.swatches i{width:16px;height:16px;border-radius:3px;cursor:pointer;border:2px solid transparent}
+.swatches i.on{border-color:#fff}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="logo">MA<span>P</span>A</div>
+    <div class="proj">Master · L'île aux oiseaux</div>
+    <div class="seg" id="modeSeg">
+      <button data-mode="sd" class="on" title="Chaque nœud lit son fichier sur la SD">① Lecture SD</button>
+      <button data-mode="matrix" title="Pistes sur toutes les SD + matrice de gains DBAP">② Matrice</button>
+      <button data-mode="stream" title="Flux UDP temps réel depuis le Mac">③ Streaming</button>
+    </div>
+    <button id="btnPlay" style="height:30px;width:44px;font-size:15px" title="Play (Espace)">▶</button>
+    <button id="btnStop" style="height:30px;width:44px;font-size:15px" title="Stop (fondu 500 ms)">■</button>
+    <div id="tc">00:00.000</div>
+    <div class="spacer"></div>
+    <span class="pill" title="Synchronisation d'horloge maître ↔ nœuds"><span class="dot ok" id="syncDot"></span><span id="syncTxt">sync ±0.4 ms</span></span>
+    <span class="pill" title="Point d'accès dédié"><span class="dot ok"></span>MAPA · ch 6</span>
+    <button id="btnMidi" class="learn" title="Activer Web MIDI">MIDI</button>
+    <button id="btnPanic" class="warn" title="Coupe tout immédiatement">PANIC</button>
+  </header>
+
+  <aside id="sidebar">
+    <h3>Nouveaux appareils <span class="count" id="pendCount"></span></h3>
+    <div id="pendingList"></div>
+    <button id="btnSimNew" style="width:100%;margin-bottom:10px">+ simuler un appareil qui s'annonce</button>
+    <h3>Nœuds <span class="count" id="nodeCount"></span></h3>
+    <div id="nodeList"></div>
+  </aside>
+
+  <main>
+    <div class="tabs" id="tabs">
+      <button data-tab="plan" class="on">Plan</button>
+      <button data-tab="mixer">Mixer</button>
+      <button data-tab="files">Fichiers</button>
+      <button data-tab="cues">Cues</button>
+    </div>
+
+    <section class="view on" id="v-plan">
+      <div class="planbar">
+        <label><input type="checkbox" id="chkGrid" checked> grille 1 m</label>
+        <label><input type="checkbox" id="chkLinks" checked> liens DBAP</label>
+        <label>rolloff <input type="range" id="rolloff" min="1" max="12" step="0.5" value="6"><span id="rolloffV">6 dB</span></label>
+        <label>flou <input type="range" id="blur" min="0" max="3" step="0.1" value="0.6"><span id="blurV">0.6 m</span></label>
+        <button id="btnAddSrc">+ source virtuelle</button>
+        <span id="modeNote" style="color:var(--hint)"></span>
+      </div>
+      <div id="planWrap"><canvas id="plan"></canvas>
+        <div class="overlay-hint">Glisser : déplacer · Clic : sélectionner · Double-clic sur un nœud : identifier</div>
+      </div>
+    </section>
+
+    <section class="view" id="v-mixer"><div id="mixer"></div></section>
+
+    <section class="view" id="v-files">
+      <div class="planbar">
+        <button id="btnSync" class="on">Synchroniser tout</button>
+        <label style="color:var(--text)"><input type="file" id="fileIn" accept="audio/*,.wav,.flac" multiple style="display:none"><button id="btnAddFile">+ ajouter des fichiers</button></label>
+        <span style="color:var(--hint)">Synchronisation différentielle : seuls les fichiers absents ou modifiés (empreinte) sont envoyés en HTTP PUT.</span>
+      </div>
+      <div class="tablewrap"><table id="filesTbl"></table></div>
+    </section>
+
+    <section class="view" id="v-cues">
+      <div class="planbar">
+        <button id="go" title="GO (Entrée)">GO</button>
+        <button class="learn" id="learnGo" title="MIDI learn sur GO">L</button>
+        <button id="btnSaveCue">Enregistrer l'état courant comme cue</button>
+        <button id="btnResetCues">Revenir au début</button>
+      </div>
+      <div class="tablewrap" id="cueList"></div>
+    </section>
+  </main>
+
+  <aside id="inspector"></aside>
+
+  <footer>
+    <div class="lh"><b style="color:#ddd">Journal OSC / réseau</b>
+      <label><input type="checkbox" id="chkGainLog" checked> afficher gains/matrice</label>
+      <span class="spacer"></span><span>maître 192.168.50.2 → nœuds 192.168.50.1x · OSC :9000 · audio UDP :9100</span>
+      <button id="btnClear">effacer</button></div>
+    <div id="log"></div>
+  </footer>
+</div>
+
+<script>
+"use strict";
+/* ====== Données ====== */
+const ROOM = {w: 20, h: 14};
+const PAL = ['#00d9ff','#ff2ed0','#b44dff','#ffb020','#45ff8c','#ff6b6b','#5ad1c8','#f07cff','#9fa8ff','#ffd56b','#7dff6b','#ff9a4d'];
+const BIRDS = ['Merle','Rouge-gorge','Mésange','Pinson','Fauvette','Rossignol','Grive','Loriot','Huppe','Pic vert','Chouette','Alouette'];
+const POS = [[3,3],[7,2],[12,2.5],[17,3],[18,7],[17,11.5],[12,12],[7,12],[2.5,11],[2,7],[8,6.5],[12.5,8]];
+const S = {mode:'sd', playing:false, armedAt:0, t0:0, pos:0, sel:null, selSrc:null, rolloff:6, blur:0.6,
+  masterDb:0, tab:'plan', learn:null, midiMap:{}, midiOk:false, cueIdx:0, fades:[], grid:true, links:true};
+let nodes = [], pending = [], sources = [], files = [], cues = [];
+let nextIp = 11;
+const rnd = (a,b)=>a+Math.random()*(b-a);
+const macRand = ()=> '70:4b:ca:' + [0,0,0].map(()=>Math.floor(Math.random()*256).toString(16).padStart(2,'0')).join(':');
+const dbToG = db => db <= -60 ? 0 : Math.pow(10, db/20);
+const fmtDb = db => db <= -60 ? '-∞' : (db>0?'+':'') + db.toFixed(1);
+
+function mkNode(i, mac, real){
+  return {id:'n'+(i+1), mac, ip:'192.168.50.'+(nextIp++), name:BIRDS[i%12], color:PAL[i%12],
+    x:POS[i%12][0], y:POS[i%12][1], db:-6, mute:false, solo:false, hpf:120, eq:[0,0,0], delay:0,
+    file:String(i+1).padStart(2,'0')+'_'+BIRDS[i%12].normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z]/g,'')+'.wav',
+    rssi:Math.round(rnd(-68,-48)), bat:rnd(3.85,4.15), sdFree:rnd(14,29), online:true,
+    fw: real ? 'usine Ai-Thinker v1.1.0' : 'mapa 0.1.0', real:!!real,
+    offset:rnd(-0.6,0.6), drift:rnd(-18,18), loss:0, level:0, ident:0, files:{}, upload:null};
+}
+for (let i=0;i<12;i++) nodes.push(mkNode(i, i===0 ? '70:4b:ca:25:4a:98' : macRand(), i===0));
+
+files = nodes.map(n=>({name:n.file, size:Math.round(rnd(38,62)*1e6)}));
+files.push({name:'commun_trame_A.wav', size:72e6},{name:'commun_trame_B.wav', size:66e6},{name:'commun_vent.wav', size:58e6});
+nodes.forEach((n,i)=>{ n.files[n.file] = i%4!==2 ? 'ok' : 'miss'; });
+
+sources = [
+  {id:'s1', name:'Vol de grives', color:'#dcff3c', x:6, y:5, db:0, orbit:false, r:4, ph:0, sp:0.12},
+  {id:'s2', name:'Vent', color:'#9fe7ff', x:14, y:9, db:-6, orbit:true, r:5, ph:1.5, sp:0.05},
+];
+
+cues = [
+  {name:'Aube', dsc:'Merle seul, le reste en silence', fade:2, set:{'Merle':-3}, rest:-60},
+  {name:'Le chœur s\'éveille', dsc:'Entrée progressive des 6 premiers oiseaux', fade:8, set:{'Merle':-6,'Rouge-gorge':-8,'Mésange':-10,'Pinson':-9,'Fauvette':-12,'Rossignol':-7}, rest:-60},
+  {name:'Forêt', dsc:'Tutti à -6 dB', fade:6, set:{}, rest:-6},
+  {name:'Nocturne', dsc:'Chouette en avant, le reste au loin', fade:10, set:{'Chouette':-2}, rest:-24},
+  {name:'Disparition', dsc:'Fondu de sortie général', fade:12, set:{}, rest:-60},
+];
+
+/* ====== Journal OSC ====== */
+const logEl = document.getElementById('log');
+let logLines = 0;
+function log(cls, txt){
+  const t = new Date(); const ts = t.toTimeString().slice(0,8)+'.'+String(t.getMilliseconds()).padStart(3,'0');
+  const d = document.createElement('div'); d.className = cls; d.textContent = ts+'  '+txt;
+  logEl.appendChild(d); if (++logLines > 400){ logEl.firstChild.remove(); logLines--; }
+  logEl.scrollTop = logEl.scrollHeight;
+}
+const outbox = new Map(); // coalescing des envois continus (gains) à 20 Hz
+function osc(n, addr, args, coalesce){
+  const line = `→ ${n.ip.padEnd(14)} ${addr} ${args.join(' ')}`;
+  if (coalesce){ outbox.set(n.id+addr+(args[0]??''), line); return; }
+  log('to', line);
+}
+setInterval(()=>{ if (!outbox.size) return;
+  if (document.getElementById('chkGainLog').checked) outbox.forEach(l=>log('to', l));
+  outbox.clear(); }, 50);
+
+/* ====== DBAP & niveaux ====== */
+function dbap(src){
+  const a = S.rolloff / 6.0206, act = nodes.filter(n=>n.online);
+  const w = act.map(n=>1/Math.pow(Math.hypot(n.x-src.x, n.y-src.y, S.blur||0.01), a));
+  const k = 1/Math.sqrt(w.reduce((s,v)=>s+v*v,0)||1);
+  const out = {}; act.forEach((n,i)=>out[n.id] = w[i]*k); return out;
+}
+function nodeGain(n){
+  const anySolo = nodes.some(m=>m.solo);
+  if (!n.online || n.mute || (anySolo && !n.solo)) return 0;
+  return dbToG(n.db) * dbToG(S.masterDb);
+}
+let matrix = {};
+function computeMatrix(){ matrix = {}; sources.forEach(s=>matrix[s.id] = dbap(s)); }
+function targetLevel(n){
+  if (!S.playing) return 0;
+  const g = nodeGain(n);
+  if (S.mode === 'sd') return g;
+  let sum = 0; sources.forEach(s=>{ sum += (matrix[s.id]?.[n.id]||0) * dbToG(s.db); });
+  return g * Math.min(1, sum);
+}
+function sendMatrix(){
+  if (S.mode === 'sd') return;
+  nodes.filter(n=>n.online).forEach(n=>{
+    const g = sources.map(s=>(matrix[s.id]?.[n.id]||0).toFixed(3));
+    if (S.mode === 'matrix') osc(n, '/mapa/matrix', g, true);
+  });
+  if (S.mode === 'stream') outbox.set('stream', '·  stream : matrice DBAP appliquée côté maître ('+sources.length+' sources → '+nodes.length+' flux)');
+}
+
+/* ====== Barre d'en-tête ====== */
+const $ = id => document.getElementById(id);
+$('modeSeg').onclick = e=>{
+  const b = e.target.closest('button'); if (!b) return;
+  S.mode = b.dataset.mode;
+  [...$('modeSeg').children].forEach(x=>x.classList.toggle('on', x===b));
+  const notes = {sd:'Mode ① : le plan sert de console de mixage géographique (1 fichier par nœud).',
+    matrix:'Mode ② : les sources virtuelles sont mixées sur chaque nœud via la matrice DBAP.',
+    stream:'Mode ③ : entrée CoreAudio « BlackHole 16ch » (simulée), un flux UDP par nœud, tampon 100 ms.'};
+  $('modeNote').textContent = notes[S.mode];
+  $('btnAddSrc').style.display = S.mode==='sd' ? 'none' : '';
+  log('sys', '·  mode : '+b.textContent.trim());
+  computeMatrix(); sendMatrix(); renderInspector();
+};
+function play(){
+  if (S.playing || S.armedAt) return;
+  const tStart = Date.now() + 300;
+  S.armedAt = tStart; $('tc').classList.add('armed');
+  log('sys', `·  départ programmé à T_maître+300 ms (${tStart})`);
+  nodes.filter(n=>n.online).forEach(n=>{
+    if (S.mode === 'sd') osc(n, '/mapa/play', [0, n.file, tStart*1000, Math.round(S.pos*48000), 'loop']);
+    else if (S.mode === 'matrix') osc(n, '/mapa/play', ['*', 'commun_*.wav', tStart*1000, Math.round(S.pos*48000)]);
+    else osc(n, '/mapa/stream/start', ['adpcm', 48000, 'jitter=100ms', tStart*1000]);
+  });
+}
+function stop(fade=500){
+  if (!S.playing && !S.armedAt) return;
+  const t = Date.now()+50;
+  nodes.filter(n=>n.online).forEach(n=>osc(n, S.mode==='stream'?'/mapa/stream/stop':'/mapa/stop', [t*1000, fade]));
+  S.playing = false; S.armedAt = 0; $('tc').classList.remove('armed');
+  $('btnPlay').classList.remove('on');
+}
+$('btnPlay').onclick = play;
+$('btnStop').onclick = ()=>stop(500);
+$('btnPanic').onclick = ()=>{ stop(0); S.pos = 0; log('sys','·  PANIC : arrêt immédiat de tous les nœuds, position remise à 0'); };
+
+/* ====== Liste des nœuds & appareils en attente ====== */
+function renderNodes(){
+  $('nodeCount').textContent = `${nodes.filter(n=>n.online).length}/${nodes.length} en ligne`;
+  $('nodeList').innerHTML = nodes.map(n=>`
+    <div class="node ${S.sel===n.id?'sel':''}" data-id="${n.id}" id="li-${n.id}">
+      <span class="sw" style="background:${n.color}"></span>
+      <span class="nm">${n.name} ${n.real?'<span class="badge real" title="La carte branchée en USB">USB</span>':''}</span>
+      <span class="mini"><i id="lm-${n.id}"></i></span>
+      <span class="sub"><span><span class="dot ${n.online?(n.rssi>-70?'ok':'warn'):'bad'}" id="ld-${n.id}"></span> <span id="lr-${n.id}">${n.online?n.rssi+' dBm':'hors ligne'}</span></span>
+      <span id="lb-${n.id}">🔋 ${n.bat.toFixed(2)} V</span><span>${n.ip.split('.').pop()}</span></span>
+    </div>`).join('');
+  $('pendCount').textContent = pending.length ? `(${pending.length})` : '';
+  $('pendingList').innerHTML = pending.length ? pending.map((p,i)=>`
+    <div class="pending"><div><b style="color:#ddd">Appareil inconnu</b> · <span class="mac">${p.mac}</span></div>
+      <div style="color:var(--muted)">${p.ip} · fw ${p.fw} · ${p.rssi} dBm</div>
+      <div class="row"><button data-pi="${i}" data-act="ident">Identifier</button><button data-pi="${i}" data-act="add" class="on">Ajouter au plan</button><button data-pi="${i}" data-act="ignore">Ignorer</button></div>
+    </div>`).join('') : '<div class="help" style="margin-bottom:8px">Aucun. Un nœud neuf s\'annonce en mDNS <b>_mapa._udp</b> et apparaît ici.</div>';
+}
+$('nodeList').onclick = e=>{ const d = e.target.closest('.node'); if (d) select(d.dataset.id); };
+$('pendingList').onclick = e=>{
+  const b = e.target.closest('button'); if (!b) return;
+  const p = pending[+b.dataset.pi];
+  if (b.dataset.act === 'ident'){ log('to', `→ ${p.ip.padEnd(14)} /mapa/identify 3000`); log('sys','·  la LED du nouvel appareil clignote et il émet un bip'); }
+  if (b.dataset.act === 'ignore'){ pending.splice(+b.dataset.pi,1); renderNodes(); }
+  if (b.dataset.act === 'add'){
+    pending.splice(+b.dataset.pi,1);
+    const n = mkNode(nodes.length, p.mac); n.ip = p.ip; n.name = 'Oiseau '+(nodes.length+1); n.x = ROOM.w/2; n.y = ROOM.h/2;
+    n.file = '—'; n.fw = p.fw; nodes.push(n); computeMatrix();
+    osc(n, '/mapa/config', ['name', `"${n.name}"`, 'color', n.color]);
+    log('sys', `·  ${n.name} ajouté (${n.mac}) : renommez-le et placez-le sur le plan`);
+    select(n.id); renderAll();
+  }
+};
+$('btnSimNew').onclick = ()=>{
+  const p = {mac:macRand(), ip:'192.168.50.'+(nextIp++), fw:'mapa 0.1.0', rssi:Math.round(rnd(-66,-50))};
+  pending.push(p); log('from', `← ${p.ip.padEnd(14)} /mapa/hello ${p.mac} fw=${p.fw} rssi=${p.rssi} state=new`);
+  renderNodes();
+};
+
+/* ====== Sélection & inspecteur ====== */
+function select(id){ S.sel = id; S.selSrc = null; renderNodes(); renderInspector(); renderMixer(); }
+function selectSrc(id){ S.selSrc = id; S.sel = null; renderNodes(); renderInspector(); }
+const N = id => nodes.find(n=>n.id===id);
+function identify(n, ms=2000){ n.ident = performance.now()+ms; osc(n, '/mapa/identify', [ms]); }
+function renderInspector(){
+  const el = $('inspector');
+  if (S.sel){
+    const n = N(S.sel);
+    el.innerHTML = `<h3><span class="sw" style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${n.color}"></span>${n.name}</h3>
+      <div class="kv">
+        <span class="k">Nom</span><input type="text" id="iName" value="${n.name}">
+        <span class="k">Couleur</span><div class="swatches" id="iCol">${PAL.map(c=>`<i data-c="${c}" class="${c===n.color?'on':''}" style="background:${c}"></i>`).join('')}</div>
+        <span class="k">Fichier</span><select id="iFile">${['—',...files.map(f=>f.name)].map(f=>`<option ${f===n.file?'selected':''}>${f}</option>`).join('')}</select>
+      </div>
+      <h3>Lecture & effets</h3>
+      <div class="kv">
+        <span class="k">Volume</span><span><input type="range" id="iDb" min="-60" max="6" step="0.1" value="${n.db}"></span>
+        <span class="k">Passe-haut</span><span><input type="range" id="iHpf" min="20" max="400" step="1" value="${n.hpf}"> <span id="iHpfV">${n.hpf} Hz</span></span>
+        <span class="k">EQ grave</span><input type="range" class="iEq" data-b="0" min="-12" max="12" step="0.5" value="${n.eq[0]}">
+        <span class="k">EQ médium</span><input type="range" class="iEq" data-b="1" min="-12" max="12" step="0.5" value="${n.eq[1]}">
+        <span class="k">EQ aigu</span><input type="range" class="iEq" data-b="2" min="-12" max="12" step="0.5" value="${n.eq[2]}">
+        <span class="k">Délai</span><span><input type="range" id="iDelay" min="0" max="100" step="1" value="${n.delay}"> <span id="iDelayV">${n.delay} ms</span></span>
+      </div>
+      <div class="btnrow">
+        <button id="iIdent">Identifier (LED + bip)</button>
+        <button id="iKey">Simuler appui KEY1</button>
+        <button id="iOnline">${n.online?'Simuler coupure':'Reconnecter'}</button>
+        <button id="iOta">Mise à jour OTA</button>
+      </div>
+      <h3>État</h3>
+      <div class="kv">
+        <span class="k">MAC</span><span class="v">${n.mac} ${n.real?'<span class="badge real">carte réelle</span>':''}</span>
+        <span class="k">IP</span><span class="v">${n.ip}</span>
+        <span class="k">Firmware</span><span class="v">${n.fw}</span>
+        <span class="k">Wi-Fi</span><span class="v" id="iRssi">${n.rssi} dBm</span>
+        <span class="k">Batterie</span><span class="v" id="iBat">${n.bat.toFixed(2)} V</span>
+        <span class="k">SD libre</span><span class="v">${n.sdFree.toFixed(1)} Go</span>
+        <span class="k">Offset horloge</span><span class="v" id="iOff">${n.offset.toFixed(2)} ms</span>
+        <span class="k">Dérive (APLL)</span><span class="v" id="iDrift">${n.drift.toFixed(1)} ppm → corrigée</span>
+        ${S.mode==='stream'?`<span class="k">Pertes</span><span class="v" id="iLoss">${n.loss.toFixed(2)} %</span>`:''}
+      </div>`;
+    $('iName').oninput = e=>{ n.name = e.target.value; renderNodes(); renderMixer(); };
+    $('iName').onchange = ()=>osc(n,'/mapa/config',['name',`"${n.name}"`]);
+    $('iCol').onclick = e=>{ const c = e.target.dataset.c; if (!c) return; n.color = c; osc(n,'/mapa/config',['color',c]); renderAll(); };
+    $('iFile').onchange = e=>{ n.file = e.target.value; if (!n.files[n.file]) n.files[n.file]='miss'; renderFiles(); };
+    $('iDb').oninput = e=>setDb(n, +e.target.value);
+    $('iHpf').oninput = e=>{ n.hpf = +e.target.value; $('iHpfV').textContent = n.hpf+' Hz'; osc(n,'/mapa/fx/hpf',[n.hpf],true); };
+    el.querySelectorAll('.iEq').forEach(r=>r.oninput = e=>{ const b=+e.target.dataset.b; n.eq[b] = +e.target.value; osc(n,'/mapa/fx/eq',[b,[120,1500,8000][b],n.eq[b],0.7],true); });
+    $('iDelay').oninput = e=>{ n.delay = +e.target.value; $('iDelayV').textContent = n.delay+' ms'; osc(n,'/mapa/fx/delay',[n.delay],true); };
+    $('iIdent').onclick = ()=>identify(n);
+    $('iKey').onclick = ()=>{ log('from', `← ${n.ip.padEnd(14)} /mapa/key 1 press`); keyFlash(n); };
+    $('iOnline').onclick = ()=>{ n.online = !n.online;
+      log(n.online?'from':'sys', n.online ? `← ${n.ip.padEnd(14)} /mapa/hello ${n.mac} state=rejoin → rattrapage à ${S.pos.toFixed(2)} s` : `·  ${n.name} : plus de heartbeat depuis 3 s (hors ligne). La lecture locale continue sur le nœud.`);
+      computeMatrix(); renderAll(); };
+    $('iOta').onclick = ()=>{ log('to', `→ ${n.ip.padEnd(14)} POST /ota  mapa-0.2.0.bin (1.2 Mo)`); setTimeout(()=>{ n.fw='mapa 0.2.0'; log('from',`← ${n.ip.padEnd(14)} /mapa/hello fw=mapa 0.2.0 (redémarré)`); renderInspector(); }, 2500); };
+  } else if (S.selSrc){
+    const s = sources.find(x=>x.id===S.selSrc);
+    el.innerHTML = `<h3><span style="color:${s.color}">◆</span> Source virtuelle</h3>
+      <div class="kv">
+        <span class="k">Nom</span><input type="text" id="sName" value="${s.name}">
+        <span class="k">Niveau</span><span><input type="range" id="sDb" min="-60" max="6" step="0.1" value="${s.db}"></span>
+        <span class="k">Trajectoire</span><label><input type="checkbox" id="sOrb" ${s.orbit?'checked':''}> orbite automatique</label>
+        <span class="k">Rayon</span><input type="range" id="sR" min="1" max="7" step="0.1" value="${s.r}">
+        <span class="k">Vitesse</span><input type="range" id="sSp" min="0.01" max="0.4" step="0.01" value="${s.sp}">
+      </div>
+      <div class="btnrow"><button id="sDel" class="warn">Supprimer</button></div>
+      <h3>Gains DBAP calculés</h3>
+      <div class="kv" id="sGains"></div>`;
+    $('sName').oninput = e=>s.name = e.target.value;
+    $('sDb').oninput = e=>{ s.db = +e.target.value; sendMatrix(); };
+    $('sOrb').onchange = e=>{ s.orbit = e.target.checked; s.cx = s.x; s.cy = s.y; };
+    $('sR').oninput = e=>s.r = +e.target.value;
+    $('sSp').oninput = e=>s.sp = +e.target.value;
+    $('sDel').onclick = ()=>{ sources = sources.filter(x=>x!==s); S.selSrc=null; computeMatrix(); renderInspector(); };
+  } else {
+    el.innerHTML = `<h3>Inspecteur</h3>
+      <div class="help">
+      Sélectionnez un <b>nœud</b> (liste, plan ou mixer) ou une <b>source virtuelle</b> (modes ② et ③).<br><br>
+      <b>Raccourcis</b><br><kbd>Espace</kbd> play / stop<br><kbd>Entrée</kbd> GO cue suivante<br><kbd>Échap</kbd> désélectionner<br><br>
+      <b>MIDI</b> : cliquez sur « MIDI » pour activer Web MIDI (Chrome/Edge), puis sur un bouton <span style="color:var(--midi)">L</span> du mixer et bougez un fader de votre contrôleur.<br><br>
+      <b>Cette maquette</b> simule le réseau : les messages affichés dans le journal sont ceux que l'application JUCE enverra réellement aux ESP32.<br><br>
+      <b>Volume maître</b><br><input type="range" id="mDb" min="-60" max="6" step="0.1" value="${S.masterDb}" style="width:100%">
+      </div>`;
+    $('mDb').oninput = e=>{ S.masterDb = +e.target.value; renderMixer(); };
+  }
+}
+function keyFlash(n){ const li = $('li-'+n.id); if (li){ li.classList.remove('flash'); void li.offsetWidth; li.classList.add('flash'); } n.ident = performance.now()+1500; }
+function setDb(n, db, quiet){
+  n.db = Math.max(-60, Math.min(6, db));
+  if (!quiet) osc(n, '/mapa/gain', [0, dbToG(n.db).toFixed(3), 50], true);
+  const f = document.querySelector(`#mixer input.fader[data-id="${n.id}"]`); if (f && +f.value !== n.db) f.value = n.db;
+  const t = $('db-'+n.id); if (t) t.textContent = fmtDb(n.db);
+  const i = $('iDb'); if (i && S.sel===n.id) i.value = n.db;
+}
+
+/* ====== Plan 2D ====== */
+const cv = $('plan'), ctx = cv.getContext('2d');
+let view = {s:40, ox:20, oy:20};
+function resize(){
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio||1;
+  cv.width = r.width*dpr; cv.height = r.height*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+  view.s = Math.min((r.width-60)/ROOM.w, (r.height-60)/ROOM.h);
+  view.ox = (r.width - ROOM.w*view.s)/2; view.oy = (r.height - ROOM.h*view.s)/2;
+}
+new ResizeObserver(resize).observe($('planWrap'));
+const W2S = (x,y)=>[view.ox + x*view.s, view.oy + y*view.s];
+const S2W = (px,py)=>[(px-view.ox)/view.s, (py-view.oy)/view.s];
+function drawPlan(now){
+  const r = cv.getBoundingClientRect(); ctx.clearRect(0,0,r.width,r.height);
+  const [x0,y0] = W2S(0,0), [x1,y1] = W2S(ROOM.w, ROOM.h);
+  ctx.fillStyle = '#1a1a26'; ctx.fillRect(x0,y0,x1-x0,y1-y0);
+  if (S.grid){ ctx.strokeStyle = '#262634'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let i=1;i<ROOM.w;i++){ const [x]=W2S(i,0); ctx.moveTo(x+.5,y0); ctx.lineTo(x+.5,y1); }
+    for (let j=1;j<ROOM.h;j++){ const [,y]=W2S(0,j); ctx.moveTo(x0,y+.5); ctx.lineTo(x1,y+.5); } ctx.stroke(); }
+  ctx.strokeStyle = '#3a3a3a'; ctx.lineWidth = 2; ctx.strokeRect(x0,y0,x1-x0,y1-y0);
+  ctx.fillStyle = '#55606f'; ctx.font = '10px -apple-system,sans-serif';
+  ctx.fillText(`${ROOM.w} m`, (x0+x1)/2-10, y1+14); ctx.save(); ctx.translate(x0-8,(y0+y1)/2); ctx.rotate(-Math.PI/2); ctx.fillText(`${ROOM.h} m`,-10,0); ctx.restore();
+  // zone public
+  const [cx,cy] = W2S(ROOM.w/2, ROOM.h/2);
+  ctx.setLineDash([4,4]); ctx.strokeStyle = '#3d4250'; ctx.beginPath(); ctx.ellipse(cx,cy,4.2*view.s,2.8*view.s,0,0,7); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = '#3d4250'; ctx.fillText('public', cx-14, cy+3);
+  // liens DBAP
+  if (S.mode !== 'sd' && S.links){
+    sources.forEach(s=>{ const [sx,sy] = W2S(s.x,s.y);
+      nodes.forEach(n=>{ const g = matrix[s.id]?.[n.id]||0; if (g < 0.05) return;
+        const [nx,ny] = W2S(n.x,n.y); ctx.strokeStyle = hexA(s.color, Math.min(.9,g)); ctx.lineWidth = 1+g*4;
+        ctx.beginPath(); ctx.moveTo(sx,sy); ctx.lineTo(nx,ny); ctx.stroke(); }); });
+  }
+  // nœuds
+  nodes.forEach(n=>{
+    const [x,y] = W2S(n.x,n.y), R = 13;
+    if (n.online && n.level > 0.01){ ctx.fillStyle = hexA(n.color, 0.10+0.25*n.level); ctx.beginPath(); ctx.arc(x,y,R+4+n.level*26,0,7); ctx.fill(); }
+    if (n.ident > now){ const p = ((n.ident-now)/250)%2; ctx.strokeStyle = p>1?'#fff':n.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x,y,R+8+(p%1)*14,0,7); ctx.stroke(); }
+    ctx.fillStyle = '#20202a'; ctx.beginPath(); ctx.arc(x,y,R,0,7); ctx.fill();
+    ctx.strokeStyle = n.online ? n.color : '#555'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x,y,R,0,7); ctx.stroke();
+    if (n.online){ ctx.fillStyle = n.color; ctx.beginPath(); ctx.moveTo(x,y); ctx.arc(x,y,R-4,-Math.PI/2,-Math.PI/2+Math.PI*2*n.level); ctx.closePath(); ctx.fill(); }
+    if (S.sel === n.id || hover===n){ ctx.strokeStyle = drag?.obj===n ? '#fff' : '#dcff3c'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(x,y,R+4,0,7); ctx.stroke(); }
+    if (n.mute){ ctx.fillStyle='#ff4d4d'; ctx.fillText('M', x+R, y-R); }
+    ctx.fillStyle = n.online ? '#ddd' : '#666'; ctx.font = '600 11px -apple-system,sans-serif';
+    const tw = ctx.measureText(n.name).width; ctx.fillText(n.name, x-tw/2, y+R+14);
+    if (!n.online){ ctx.fillStyle='#ff4d4d'; ctx.font='10px sans-serif'; ctx.fillText('hors ligne', x-22, y+R+26); }
+    if (drag?.obj===n){ const t = `${n.x.toFixed(1)} m · ${n.y.toFixed(1)} m`; ctx.font='10px ui-monospace,Menlo,monospace';
+      const w = ctx.measureText(t).width+10; ctx.fillStyle='#111'; ctx.fillRect(x-w/2,y-R-24,w,15); ctx.fillStyle='#dcff3c'; ctx.fillText(t,x-w/2+5,y-R-13); }
+  });
+  // sources
+  if (S.mode !== 'sd') sources.forEach(s=>{
+    const [x,y] = W2S(s.x,s.y), R = 10;
+    ctx.save(); ctx.translate(x,y); ctx.rotate(Math.PI/4);
+    ctx.fillStyle = S.selSrc===s.id || hover===s ? s.color : '#20202a'; ctx.strokeStyle = drag?.obj===s ? '#fff' : s.color; ctx.lineWidth = 2;
+    ctx.fillRect(-R/1.4,-R/1.4,R*1.4,R*1.4); ctx.strokeRect(-R/1.4,-R/1.4,R*1.4,R*1.4); ctx.restore();
+    ctx.fillStyle = s.color; ctx.font = '600 11px -apple-system,sans-serif'; ctx.fillText(s.name, x+14, y+4);
+    if (s.orbit){ const [ox,oy] = W2S(s.cx??s.x, s.cy??s.y); ctx.setLineDash([2,4]); ctx.strokeStyle = hexA(s.color,.35); ctx.lineWidth=1; ctx.beginPath(); ctx.arc(ox,oy,s.r*view.s,0,7); ctx.stroke(); ctx.setLineDash([]); }
+  });
+}
+function hexA(h,a){ const v = parseInt(h.slice(1),16); return `rgba(${v>>16},${(v>>8)&255},${v&255},${a})`; }
+let drag = null, hover = null;
+function hit(px,py){
+  if (S.mode !== 'sd') for (const s of [...sources].reverse()){ const [x,y]=W2S(s.x,s.y); if (Math.hypot(px-x,py-y) < 13) return s; }
+  for (const n of [...nodes].reverse()){ const [x,y]=W2S(n.x,n.y); if (Math.hypot(px-x,py-y) < 17) return n; }
+  return null;
+}
+const isSrc = o => o && o.id[0]==='s';
+cv.onpointerdown = e=>{
+  const r = cv.getBoundingClientRect(), o = hit(e.clientX-r.left, e.clientY-r.top);
+  if (!o){ S.sel = S.selSrc = null; renderNodes(); renderInspector(); renderMixer(); return; }
+  isSrc(o) ? selectSrc(o.id) : select(o.id);
+  drag = {obj:o}; cv.setPointerCapture(e.pointerId);
+};
+cv.onpointermove = e=>{
+  const r = cv.getBoundingClientRect(), px = e.clientX-r.left, py = e.clientY-r.top;
+  if (drag){ let [x,y] = S2W(px,py); x = Math.max(0,Math.min(ROOM.w,x)); y = Math.max(0,Math.min(ROOM.h,y));
+    drag.obj.x = x; drag.obj.y = y; if (isSrc(drag.obj)){ drag.obj.cx = x; drag.obj.cy = y; } computeMatrix(); sendMatrix(); }
+  else { hover = hit(px,py); cv.style.cursor = hover ? 'grab' : 'default'; }
+};
+cv.onpointerup = ()=>{ if (drag && !isSrc(drag.obj)) log('sys', `·  ${drag.obj.name} placé à (${drag.obj.x.toFixed(1)} ; ${drag.obj.y.toFixed(1)}) m`); drag = null; };
+cv.ondblclick = e=>{ const r = cv.getBoundingClientRect(), o = hit(e.clientX-r.left, e.clientY-r.top); if (o && !isSrc(o)) identify(o); };
+$('chkGrid').onchange = e=>S.grid = e.target.checked;
+$('chkLinks').onchange = e=>S.links = e.target.checked;
+$('rolloff').oninput = e=>{ S.rolloff = +e.target.value; $('rolloffV').textContent = S.rolloff+' dB'; computeMatrix(); sendMatrix(); if (S.selSrc) renderInspector(); };
+$('blur').oninput = e=>{ S.blur = +e.target.value; $('blurV').textContent = S.blur.toFixed(1)+' m'; computeMatrix(); sendMatrix(); };
+$('btnAddSrc').onclick = ()=>{ const i = sources.length+1; const s = {id:'s'+Date.now(), name:'Source '+i, color:PAL[(i*5)%12], x:ROOM.w/2, y:ROOM.h/2, db:0, orbit:false, r:3, ph:0, sp:0.1};
+  sources.push(s); computeMatrix(); selectSrc(s.id); };
+
+/* ====== Mixer ====== */
+function renderMixer(){
+  $('mixer').innerHTML = nodes.map(n=>`
+    <div class="strip ${S.sel===n.id?'sel':''}">
+      <div class="hdr" style="background:${n.color}" data-sel="${n.id}">${n.name}</div>
+      <div class="fz"><div class="meter"><i id="mm-${n.id}"></i></div>
+        <input class="fader" type="range" min="-60" max="6" step="0.1" value="${n.db}" data-id="${n.id}"></div>
+      <div class="db" id="db-${n.id}">${fmtDb(n.db)}</div>
+      <div class="btns"><button class="ms-m ${n.mute?'on':''}" data-m="${n.id}">M</button><button class="ms-s ${n.solo?'on':''}" data-s="${n.id}">S</button>
+        <button class="learn ${S.learn?.id===n.id?'armed':''}" data-l="${n.id}" title="MIDI learn">${S.midiMapRev?.[n.id] ? 'CC'+S.midiMapRev[n.id] : 'L'}</button></div>
+      <div class="small">HPF ${n.hpf} Hz · Δ ${n.delay} ms</div>
+      ${n.online?'':'<div class="off">hors ligne</div>'}
+    </div>`).join('') + `
+    <div class="strip master"><div class="hdr">MAÎTRE</div>
+      <div class="fz"><div class="meter"><i id="mm-master"></i></div><input class="fader" type="range" min="-60" max="6" step="0.1" value="${S.masterDb}" id="masterFader"></div>
+      <div class="db" id="db-master">${fmtDb(S.masterDb)}</div><div class="small">${S.mode==='stream'?'flux ADPCM 48 k':'gain envoyé aux nœuds'}</div></div>`;
+}
+$('mixer').oninput = e=>{
+  if (e.target.id === 'masterFader'){ S.masterDb = +e.target.value; $('db-master').textContent = fmtDb(S.masterDb);
+    nodes.forEach(n=>osc(n,'/mapa/gain',[0,(dbToG(n.db)*dbToG(S.masterDb)).toFixed(3),50],true)); return; }
+  const id = e.target.dataset.id; if (id) setDb(N(id), +e.target.value);
+};
+$('mixer').onclick = e=>{
+  const t = e.target;
+  if (t.dataset.sel) select(t.dataset.sel);
+  if (t.dataset.m){ const n = N(t.dataset.m); n.mute = !n.mute; osc(n,'/mapa/gain',[0, n.mute?0:dbToG(n.db).toFixed(3), 20]); renderMixer(); }
+  if (t.dataset.s){ const n = N(t.dataset.s); n.solo = !n.solo; nodes.forEach(m=>osc(m,'/mapa/gain',[0,nodeGain(m).toFixed(3),20],true)); renderMixer(); }
+  if (t.dataset.l){ armLearn({type:'gain', id:t.dataset.l}); }
+};
+
+/* ====== MIDI ====== */
+function armLearn(target){
+  if (!S.midiOk){ log('midi','♪  MIDI inactif : cliquez d\'abord sur « MIDI » (ou utilisez le simulateur ci-dessous)'); }
+  S.learn = (S.learn && S.learn.id===target.id && S.learn.type===target.type) ? null : target;
+  log('midi', S.learn ? `♪  MIDI learn armé sur ${target.type==='go'?'GO':N(target.id).name} : bougez un contrôle` : '♪  MIDI learn annulé');
+  renderMixer(); $('learnGo').classList.toggle('armed', S.learn?.type==='go');
+}
+function onMidi(st, d1, d2){
+  const type = st & 0xf0, ch = (st & 0x0f)+1;
+  if (type !== 0xB0 && type !== 0x90) return;
+  const key = (type===0xB0?'cc':'note')+':'+ch+':'+d1;
+  if (S.learn){ S.midiMap[key] = S.learn; S.midiMapRev = S.midiMapRev||{}; if (S.learn.id) S.midiMapRev[S.learn.id] = d1;
+    log('midi', `♪  ${type===0xB0?'CC':'Note'} ${d1} · ch ${ch} → ${S.learn.type==='go'?'GO':N(S.learn.id).name+' · volume'}`);
+    S.learn = null; $('learnGo').classList.remove('armed'); renderMixer(); return; }
+  const t = S.midiMap[key]; if (!t) return;
+  if (t.type==='gain') setDb(N(t.id), d2/127*66-60);
+  if (t.type==='go' && d2>0) go();
+}
+$('btnMidi').onclick = async ()=>{
+  if (!navigator.requestMIDIAccess){ log('midi','♪  Web MIDI indisponible dans ce navigateur (utilisez Chrome/Edge). L\'app JUCE utilisera CoreMIDI.'); return; }
+  try { const acc = await navigator.requestMIDIAccess();
+    const bind = ()=>{ let names=[]; acc.inputs.forEach(i=>{ i.onmidimessage = m=>onMidi(...m.data); names.push(i.name); });
+      log('midi', '♪  entrées MIDI : '+(names.join(', ')||'aucune (branchez un contrôleur)')); };
+    acc.onstatechange = bind; bind(); S.midiOk = true; $('btnMidi').classList.add('on');
+  } catch(err){ log('midi','♪  accès MIDI refusé : '+err.message); }
+};
+$('learnGo').onclick = ()=>armLearn({type:'go', id:'go'});
+
+/* ====== Fichiers ====== */
+function renderFiles(){
+  $('filesTbl').innerHTML = `<tr><th>Nœud</th><th>Fichier affecté</th><th>Taille</th><th>État sur la SD</th><th>SD libre</th></tr>` +
+    nodes.map(n=>{ const f = files.find(x=>x.name===n.file); const st = n.upload ? 'up' : (n.files[n.file]||'miss');
+      return `<tr><td><span class="sw" style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${n.color}"></span> ${n.name}</td>
+      <td><select data-fid="${n.id}">${['—',...files.map(x=>x.name)].map(x=>`<option ${x===n.file?'selected':''}>${x}</option>`).join('')}</select></td>
+      <td>${f?(f.size/1e6).toFixed(1)+' Mo':'—'}</td>
+      <td id="fs-${n.id}">${n.file==='—'?'<span style="color:var(--muted)">aucun</span>':st==='ok'?'<span class="st-ok">✓ présent (empreinte OK)</span>':st==='up'?`<span class="bar"><i id="fb-${n.id}" style="width:${n.upload.p*100}%"></i></span> <span class="st-up" id="fp-${n.id}">${Math.round(n.upload.p*100)} %</span>`:'<span class="st-miss">● à envoyer</span>'}</td>
+      <td>${n.sdFree.toFixed(1)} Go</td></tr>`; }).join('') +
+    `<tr><td colspan="5" style="padding-top:14px;color:var(--muted)">Bibliothèque du projet : ${files.map(f=>f.name).join(' · ')}</td></tr>`;
+}
+$('filesTbl').onchange = e=>{ const n = N(e.target.dataset.fid); if (!n) return; n.file = e.target.value; if (!n.files[n.file]) n.files[n.file]='miss'; renderFiles(); };
+$('btnSync').onclick = ()=>{
+  const todo = nodes.filter(n=>n.online && n.file!=='—' && n.files[n.file]!=='ok' && !n.upload);
+  if (!todo.length){ log('sys','·  synchro : tous les nœuds sont à jour'); return; }
+  todo.forEach(n=>{ const f = files.find(x=>x.name===n.file); n.upload = {p:0, size:f.size}; osc(n, 'PUT /files/'+n.file, [(f.size/1e6).toFixed(1)+' Mo']); });
+  renderFiles();
+};
+$('btnAddFile').onclick = ()=>$('fileIn').click();
+$('fileIn').onchange = e=>{ [...e.target.files].forEach(f=>{ files.push({name:f.name, size:f.size}); log('sys',`·  ajouté à la bibliothèque : ${f.name} (${(f.size/1e6).toFixed(1)} Mo)`); }); renderFiles(); };
+function tickUploads(dt){
+  const ups = nodes.filter(n=>n.upload); if (!ups.length) return;
+  const share = 2.2e6 / ups.length * 6; // débit Wi-Fi partagé (accéléré ×6 pour la démo)
+  ups.forEach(n=>{ n.upload.p = Math.min(1, n.upload.p + share*dt/n.upload.size);
+    const b = $('fb-'+n.id), p = $('fp-'+n.id); if (b) b.style.width = n.upload.p*100+'%'; if (p) p.textContent = Math.round(n.upload.p*100)+' %';
+    if (n.upload.p >= 1){ n.upload = null; n.files[n.file] = 'ok'; log('from', `← ${n.ip.padEnd(14)} 201 Created ${n.file} sha256 OK`); renderFiles(); } });
+}
+
+/* ====== Cues ====== */
+function renderCues(){
+  $('cueList').innerHTML = cues.map((c,i)=>`
+    <div class="cue ${i===S.cueIdx?'next':''} ${i<S.cueIdx?'done':''}">
+      <span class="num">${i+1}</span><span><div class="ttl">${c.name}</div><div class="dsc">${c.dsc}</div></span>
+      <span class="dsc">fondu ${c.fade} s</span><button data-ci="${i}">GO ici</button></div>`).join('');
+}
+$('cueList').onclick = e=>{ const b = e.target.closest('button'); if (b){ S.cueIdx = +b.dataset.ci; go(); } };
+function go(){
+  if (S.cueIdx >= cues.length){ log('sys','·  fin de la liste de cues'); return; }
+  const c = cues[S.cueIdx];
+  log('sys', `·  GO cue ${S.cueIdx+1} « ${c.name} » (fondu ${c.fade} s)`);
+  if (!S.playing && !S.armedAt) play();
+  const now = performance.now();
+  nodes.forEach(n=>{
+    const to = c.full ? (c.full[n.id] ?? n.db) : (c.set[n.name] ?? c.rest);
+    osc(n, '/mapa/gain', [0, dbToG(to).toFixed(3), c.fade*1000]);
+    S.fades = S.fades.filter(f=>f.n!==n); S.fades.push({n, from:n.db, to, t0:now, dur:c.fade*1000});
+  });
+  S.cueIdx++; renderCues();
+}
+$('go').onclick = go;
+$('btnSaveCue').onclick = ()=>{ const full = {}; nodes.forEach(n=>full[n.id]=n.db);
+  cues.splice(S.cueIdx, 0, {name:'Cue '+(cues.length+1), dsc:'état enregistré à '+new Date().toTimeString().slice(0,5), fade:4, full, set:{}, rest:-60});
+  renderCues(); log('sys','·  état courant enregistré comme cue'); };
+$('btnResetCues').onclick = ()=>{ S.cueIdx = 0; renderCues(); };
+
+/* ====== Onglets, clavier ====== */
+$('tabs').onclick = e=>{ const b = e.target.closest('button'); if (!b) return; S.tab = b.dataset.tab;
+  [...$('tabs').children].forEach(x=>x.classList.toggle('on', x===b));
+  document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on', v.id==='v-'+S.tab));
+  if (S.tab==='plan') resize(); };
+document.addEventListener('keydown', e=>{
+  if (e.target.tagName==='INPUT' && e.target.type==='text') return;
+  if (e.code==='Space'){ e.preventDefault(); (S.playing||S.armedAt) ? stop(500) : play(); }
+  if (e.code==='Enter'){ e.preventDefault(); go(); }
+  if (e.code==='Escape'){ S.sel = S.selSrc = null; renderAll(); }
+});
+$('btnClear').onclick = ()=>{ logEl.innerHTML=''; logLines=0; };
+
+/* ====== Simulation réseau (heartbeats, batterie, horloge) ====== */
+setInterval(()=>{
+  nodes.forEach(n=>{ if (!n.online) return;
+    n.rssi = Math.max(-85, Math.min(-40, n.rssi + Math.round(rnd(-2,2))));
+    n.bat = Math.max(3.3, n.bat - (S.playing ? rnd(0.0004,0.0012) : 0.0001));
+    n.offset = n.offset*0.85 + rnd(-0.25,0.25);
+    n.loss = S.mode==='stream' && S.playing ? Math.max(0, (-n.rssi-55)/30*rnd(0,0.6)) : 0;
+    const d = $('ld-'+n.id), r = $('lr-'+n.id), b = $('lb-'+n.id);
+    if (d) d.className = 'dot '+(n.rssi>-70?'ok':'warn'); if (r) r.textContent = n.rssi+' dBm'; if (b) b.textContent = '🔋 '+n.bat.toFixed(2)+' V';
+  });
+  const worst = Math.max(...nodes.filter(n=>n.online).map(n=>Math.abs(n.offset)));
+  $('syncTxt').textContent = `sync ±${worst.toFixed(1)} ms`; $('syncDot').className = 'dot '+(worst<1?'ok':'warn');
+  if (S.sel){ const n = N(S.sel); const set=(id,v)=>{const e=$(id); if(e) e.textContent=v;};
+    set('iRssi', n.rssi+' dBm'); set('iBat', n.bat.toFixed(2)+' V'); set('iOff', n.offset.toFixed(2)+' ms'); set('iLoss', n.loss.toFixed(2)+' %'); }
+}, 1000);
+
+/* ====== Boucle principale ====== */
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(0.1, (now-last)/1000); last = now;
+  if (S.armedAt && Date.now() >= S.armedAt){ S.armedAt = 0; S.playing = true; S.t0 = now - S.pos*1000; $('tc').classList.remove('armed'); $('btnPlay').classList.add('on');
+    log('from', `← ${nodes.filter(n=>n.online).length} nœuds  /mapa/state playing (écart max mesuré ${Math.max(...nodes.map(n=>Math.abs(n.offset))).toFixed(2)} ms)`); }
+  if (S.playing) S.pos = (now - S.t0)/1000;
+  const p = S.pos, m = Math.floor(p/60), s = p%60;
+  $('tc').textContent = S.armedAt ? 'T−'+Math.max(0,(S.armedAt-Date.now())).toFixed(0)+' ms' : `${String(m).padStart(2,'0')}:${s.toFixed(3).padStart(6,'0')}`;
+  // fondus de cues
+  S.fades = S.fades.filter(f=>{ const k = Math.min(1,(now-f.t0)/f.dur); setDb(f.n, f.from+(f.to-f.from)*k, true); return k<1; });
+  // sources en orbite
+  let moved = false;
+  if (S.mode !== 'sd') sources.forEach(sr=>{ if (!sr.orbit || drag?.obj===sr) return; sr.cx ??= sr.x; sr.cy ??= sr.y;
+    sr.ph += sr.sp*dt*2*Math.PI/4; sr.x = Math.max(0,Math.min(ROOM.w, sr.cx+Math.cos(sr.ph)*sr.r)); sr.y = Math.max(0,Math.min(ROOM.h, sr.cy+Math.sin(sr.ph)*sr.r*0.7)); moved = true; });
+  if (moved){ computeMatrix(); sendMatrix(); }
+  // niveaux simulés (vumètres)
+  let mx = 0;
+  nodes.forEach(n=>{ const tgt = targetLevel(n) * (0.55 + 0.45*Math.abs(Math.sin(now/180 + n.x*1.7) * Math.sin(now/530 + n.y)));
+    n.level += (tgt - n.level) * Math.min(1, dt*12); mx = Math.max(mx, n.level);
+    const a = $('lm-'+n.id); if (a) a.style.width = (n.level*100)+'%';
+    const b = $('mm-'+n.id); if (b) b.style.height = (n.level*100)+'%'; });
+  const mm = $('mm-master'); if (mm) mm.style.height = (mx*100)+'%';
+  if (S.selSrc && S.tab){ const g = $('sGains'); if (g){ const s = sources.find(x=>x.id===S.selSrc); if (s && matrix[s.id]) g.innerHTML = nodes.filter(n=>n.online).map(n=>`<span class="k">${n.name}</span><span class="v">${(20*Math.log10(Math.max(1e-6,matrix[s.id][n.id]))).toFixed(1)} dB</span>`).join(''); } }
+  tickUploads(dt);
+  if (S.tab === 'plan') drawPlan(now);
+  requestAnimationFrame(loop);
+}
+
+function renderAll(){ renderNodes(); renderInspector(); renderMixer(); renderFiles(); renderCues(); }
+computeMatrix(); renderAll(); resize();
+$('modeSeg').querySelector('[data-mode="sd"]').click();
+log('sys', '·  MAPA Master (maquette) — 12 nœuds simulés ; le nœud « Merle » porte la MAC de la carte branchée en USB.');
+log('from', `← 192.168.50.11   /mapa/hello 70:4b:ca:25:4a:98 fw=usine-v1.1.0 rssi=-52 state=idle`);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

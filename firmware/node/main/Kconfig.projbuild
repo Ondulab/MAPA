@@ -1,0 +1,40 @@
+menu "MAPA nœud"
+
+    config MAPA_WIFI_SSID
+        string "SSID du réseau MAPA"
+        default "MAPA"
+        help
+            Remplacé par la ligne ssid= de /sdcard/mapa.cfg si présente.
+
+    config MAPA_WIFI_PASSWORD
+        string "Mot de passe Wi-Fi (WPA2, 8 caractères min., vide = ouvert)"
+        default "acousmonium"
+
+    config MAPA_SPEAKER_AMP
+        bool "Activer l'ampli HP intégré (sorties HP de la carte)"
+        default y
+        help
+            Désactiver si seule la sortie casque/ligne est utilisée (enceinte
+            active en AUX) pour éviter le souffle de l'ampli.
+
+    config MAPA_I2S_PROBE_AT_BOOT
+        bool "Sonde I2S au démarrage (diagnostic du cadrage, journal série)"
+        default y
+
+    config MAPA_BOOT_NOISE_TEST
+        bool "Test d'écoute au démarrage : sinus avec Wi-Fi actif / coupé / actif"
+        default n
+
+    config MAPA_CODEC_FROZEN
+        bool "Diagnostic : ne jamais écrire dans les registres du codec"
+        default n
+        help
+            Conserve la configuration laissée par le firmware précédent (par
+            exemple le firmware d'usine, après un reflash sans coupure
+            d'alimentation). Les lectures de registres restent possibles.
+
+    config MAPA_LED_ACTIVE_LOW
+        bool "LED active à l'état bas"
+        default n
+
+endmenu

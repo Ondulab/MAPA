@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+._*
+
+# Builds
+app/build/
+firmware/node/build/
+firmware/node/sdkconfig
+firmware/node/sdkconfig.old
+firmware/node/managed_components/
+firmware/node/dependencies.lock
+
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Éditeurs
+.idea/
+*.swp
+
+# Sauvegardes de flash complètes (lourdes) — la sauvegarde d'usine reste suivie
+hardware/backup/*_full_4MB.bin
+
+# Médias de test (régénérables : tools/make_test_wavs.py)
+media/
+tools/mesure/build/
+
+# Réglages locaux de VS Code (chemins absolus)
+.vscode/

@@ -1,0 +1,121 @@
+cmake_minimum_required(VERSION 3.22)
+
+# ---------------------------------------------------------------------------
+# MAPA Master — application maître (JUCE, CMake). Même socle que Sp3ctra_VST.
+# Version x.y.z dans app/VERSION ; le patch z s'incrémente à chaque build
+# (en-tête généré MapaVersion.h), comme Sp3ctra.
+# ---------------------------------------------------------------------------
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MAPA_BASE_VERSION)
+string(STRIP "${MAPA_BASE_VERSION}" MAPA_BASE_VERSION)
+
+project(MapaMaster VERSION ${MAPA_BASE_VERSION} LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "macOS minimum")
+
+if(APPLE)
+    # ar+ranlib sans avertissements « no symbols » (modules JUCE vides), cf. Sp3ctra.
+    set(CMAKE_C_ARCHIVE_CREATE   "<CMAKE_AR> qc <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_C_ARCHIVE_FINISH   "<CMAKE_RANLIB> -no_warning_for_no_symbols -c <TARGET>")
+    set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qc <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_CXX_ARCHIVE_FINISH "<CMAKE_RANLIB> -no_warning_for_no_symbols -c <TARGET>")
+endif()
+
+# JUCE : même version que Sp3ctra_VST. scripts/build_app.sh passe
+# -DFETCHCONTENT_SOURCE_DIR_JUCE=<juce-src de Sp3ctra> s'il existe, pour éviter
+# un nouveau téléchargement.
+include(FetchContent)
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        9.0.1
+)
+FetchContent_MakeAvailable(JUCE)
+
+option(MAPA_INCREMENT_VERSION "Increment patch version on build" ON)
+
+juce_add_gui_app(MapaMaster
+    PRODUCT_NAME "MAPA Master"
+    COMPANY_NAME "ELECTRO-CREA"
+    BUNDLE_ID "com.electro-crea.mapa.master"
+    VERSION ${MAPA_BASE_VERSION}
+    # Icône « Ondes » : générée par tools/make_icon.py (variante B), puis
+    # rsvg-convert -w 1024 mapa_icon_B.svg -o mapa_icon_1024.png
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/mapa_icon_1024.png"
+    # macOS 15+ : permission « Réseau local » (UDP/OSC vers les nœuds, mDNS).
+    PLIST_TO_MERGE [[
+<plist><dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>MAPA Master pilote les nœuds audio sur le réseau local (OSC/UDP, HTTP).</string>
+  <key>NSBonjourServices</key>
+  <array><string>_mapa._udp</string></array>
+</dict></plist>
+]]
+)
+
+juce_generate_juce_header(MapaMaster)
+
+set(MAPA_PROTOCOL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../protocol")
+
+target_sources(MapaMaster PRIVATE
+    source/Main.cpp
+    source/MainComponent.cpp
+    source/nodes/NodeManager.cpp
+    source/midi/MidiLearn.cpp
+    source/project/ProjectStore.cpp
+    source/files/HttpClient.cpp
+    source/files/FileSyncService.cpp
+    source/ui/FilesView.cpp
+    source/ui/CuesView.cpp
+    source/cues/CueList.cpp
+    source/ui/HeaderBar.cpp
+    source/ui/PlanView.cpp
+    source/ui/MixerView.cpp
+    source/ui/NodesView.cpp
+    ${MAPA_PROTOCOL_DIR}/mapa_osc.c
+)
+
+# ---------------------------------------------------------------------------
+# Version auto-incrémentée (repris de Sp3ctra_VST)
+# ---------------------------------------------------------------------------
+set(MAPA_VERSION_HEADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(MAPA_VERSION_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_version_header.cmake")
+execute_process(COMMAND ${CMAKE_COMMAND}
+    -DVERSION_FILE=${CMAKE_CURRENT_SOURCE_DIR}/VERSION
+    -DOUTPUT_HEADER=${MAPA_VERSION_HEADER_DIR}/MapaVersion.h
+    -DINCREMENT=OFF
+    -P ${MAPA_VERSION_SCRIPT})
+add_custom_target(MapaVersionHeader
+    COMMAND ${CMAKE_COMMAND}
+        -DVERSION_FILE=${CMAKE_CURRENT_SOURCE_DIR}/VERSION
+        -DOUTPUT_HEADER=${MAPA_VERSION_HEADER_DIR}/MapaVersion.h
+        -DINCREMENT=${MAPA_INCREMENT_VERSION}
+        -P ${MAPA_VERSION_SCRIPT}
+    COMMENT "Bumping MAPA patch version"
+    VERBATIM)
+add_dependencies(MapaMaster MapaVersionHeader)
+
+target_include_directories(MapaMaster PRIVATE
+    ${MAPA_VERSION_HEADER_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/source
+    ${MAPA_PROTOCOL_DIR}
+)
+
+target_compile_definitions(MapaMaster PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:MapaMaster,JUCE_PRODUCT_NAME>"
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:MapaMaster,JUCE_VERSION>"
+)
+
+target_link_libraries(MapaMaster
+    PRIVATE
+        juce::juce_gui_extra
+        juce::juce_audio_utils
+        juce::juce_audio_devices
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)

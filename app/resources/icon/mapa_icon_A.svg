@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#2a2a36"/><stop offset="1" stop-color="#121218"/>
+  </linearGradient>
+  <radialGradient id="vign" cx="0.5" cy="0.45" r="0.6">
+    <stop offset="0" stop-color="#ffffff" stop-opacity="0.06"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+  </radialGradient>
+  <filter id="glow" x="-100%" y="-100%" width="300%" height="300%">
+    <feGaussianBlur stdDeviation="14" result="b"/>
+    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+    <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.45"/>
+  </filter>
+  <clipPath id="sq"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  
+</defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" />
+<g clip-path="url(#sq)">
+<g stroke="#2a2a34" stroke-width="2" opacity="0.55"><line x1="134" y1="100" x2="134" y2="924"/><line x1="100" y1="134" x2="924" y2="134"/><line x1="202" y1="100" x2="202" y2="924"/><line x1="100" y1="202" x2="924" y2="202"/><line x1="270" y1="100" x2="270" y2="924"/><line x1="100" y1="270" x2="924" y2="270"/><line x1="338" y1="100" x2="338" y2="924"/><line x1="100" y1="338" x2="924" y2="338"/><line x1="406" y1="100" x2="406" y2="924"/><line x1="100" y1="406" x2="924" y2="406"/><line x1="474" y1="100" x2="474" y2="924"/><line x1="100" y1="474" x2="924" y2="474"/><line x1="542" y1="100" x2="542" y2="924"/><line x1="100" y1="542" x2="924" y2="542"/><line x1="610" y1="100" x2="610" y2="924"/><line x1="100" y1="610" x2="924" y2="610"/><line x1="678" y1="100" x2="678" y2="924"/><line x1="100" y1="678" x2="924" y2="678"/><line x1="746" y1="100" x2="746" y2="924"/><line x1="100" y1="746" x2="924" y2="746"/><line x1="814" y1="100" x2="814" y2="924"/><line x1="100" y1="814" x2="924" y2="814"/><line x1="882" y1="100" x2="882" y2="924"/><line x1="100" y1="882" x2="924" y2="882"/></g>
+<path d="M 300 690 C 340 560, 420 470, 560 430" fill="none" stroke="#dcff3c" stroke-opacity="0.45" stroke-width="10" stroke-linecap="round" stroke-dasharray="2 26"/>
+<circle cx="512.0" cy="194.0" r="55.2" fill="none" stroke="#00d9ff" stroke-opacity="0.18" stroke-width="5"/>
+<circle cx="512.0" cy="194.0" r="29.2" fill="#00d9ff" opacity="0.59" filter="url(#glow)"/>
+<circle cx="671.0" cy="236.6" r="56.3" fill="none" stroke="#ff2ed0" stroke-opacity="0.23" stroke-width="5"/>
+<circle cx="671.0" cy="236.6" r="30.3" fill="#ff2ed0" opacity="0.64" filter="url(#glow)"/>
+<circle cx="787.4" cy="353.0" r="55.9" fill="none" stroke="#b44dff" stroke-opacity="0.21" stroke-width="5"/>
+<circle cx="787.4" cy="353.0" r="29.9" fill="#b44dff" opacity="0.63" filter="url(#glow)"/>
+<circle cx="830.0" cy="512.0" r="54.2" fill="none" stroke="#ffb020" stroke-opacity="0.15" stroke-width="5"/>
+<circle cx="830.0" cy="512.0" r="28.2" fill="#ffb020" opacity="0.55" filter="url(#glow)"/>
+<circle cx="787.4" cy="671.0" r="26.1" fill="#45ff8c" opacity="0.45" filter="url(#glow)"/>
+<circle cx="671.0" cy="787.4" r="24.2" fill="#ff6b6b" opacity="0.36" filter="url(#glow)"/>
+<circle cx="512.0" cy="830.0" r="24.0" fill="#5ad1c8" opacity="0.35" filter="url(#glow)"/>
+<circle cx="353.0" cy="787.4" r="24.0" fill="#f07cff" opacity="0.35" filter="url(#glow)"/>
+<circle cx="236.6" cy="671.0" r="24.0" fill="#9fa8ff" opacity="0.35" filter="url(#glow)"/>
+<circle cx="194.0" cy="512.0" r="24.0" fill="#ffd56b" opacity="0.35" filter="url(#glow)"/>
+<circle cx="236.6" cy="353.0" r="25.1" fill="#7dff6b" opacity="0.40" filter="url(#glow)"/>
+<circle cx="353.0" cy="236.6" r="27.2" fill="#ff9a4d" opacity="0.50" filter="url(#glow)"/>
+<circle cx="580" cy="424" r="170" fill="none" stroke="#dcff3c" stroke-opacity="0.16" stroke-width="7"/>
+<circle cx="580" cy="424" r="118" fill="none" stroke="#dcff3c" stroke-opacity="0.32" stroke-width="7"/>
+<circle cx="580" cy="424" r="74" fill="none" stroke="#dcff3c" stroke-opacity="0.6" stroke-width="7"/>
+<circle cx="580" cy="424" r="42" fill="#dcff3c" filter="url(#glow)"/>
+</g>
+<rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+</svg>

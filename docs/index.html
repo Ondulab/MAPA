@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAPA — Documentation technique</title>
+<style>
+:root{--bg:#1e1e1e;--panel:#282828;--frame:#20202a;--border:#3a3a3a;--text:#b8c4d0;--muted:#888;--hint:#55606f;
+  --handle:#dcff3c;--cyan:#00d9ff;--mag:#ff2ed0;--vio:#b44dff;--amb:#ffb020;--grn:#45ff8c;--red:#ff4d4d}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+nav{position:fixed;top:0;left:0;bottom:0;width:260px;background:var(--panel);border-right:1px solid var(--border);overflow:auto;padding:22px 16px}
+nav .logo{font-size:26px;font-weight:800;color:#eee;letter-spacing:.5px}
+nav .logo span{color:var(--handle)}
+nav .sub{color:var(--muted);font-size:12px;margin-bottom:18px}
+nav a{display:block;color:var(--text);text-decoration:none;padding:4px 8px;border-radius:3px;font-size:13px}
+nav a:hover{background:#333;color:#fff}
+nav a.l2{padding-left:20px;color:var(--muted);font-size:12px}
+nav .cta{display:block;margin-top:18px;text-align:center;background:var(--handle);color:#111;font-weight:700;padding:8px;border-radius:4px}
+nav .cta:hover{background:#eaff7a;color:#111}
+main{margin-left:260px;max-width:1040px;padding:36px 48px 80px}
+h1{font-size:34px;color:#eee;margin:0 0 4px}
+h1+.meta{color:var(--muted);margin-bottom:28px}
+h2{font-size:22px;color:#eee;margin:48px 0 12px;padding-top:8px;border-top:1px solid var(--border)}
+h2 .n{color:var(--handle);margin-right:8px}
+h3{font-size:16px;color:#ddd;margin:24px 0 8px}
+p,li{max-width:78ch}
+a{color:var(--cyan)}
+b,strong{color:#e4e8ee}
+code{font:13px ui-monospace,Menlo,monospace;background:#181820;border:1px solid #2c2c34;border-radius:3px;padding:1px 5px;color:#d6e0ea}
+pre{background:#151519;border:1px solid var(--border);border-radius:5px;padding:14px 16px;overflow:auto;font:12.5px/1.5 ui-monospace,Menlo,monospace;color:#c9d4df}
+table{border-collapse:collapse;width:100%;margin:12px 0 18px;font-size:14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #30303a;vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;background:#232328}
+tr.total td{font-weight:700;color:#eee;border-top:1px solid var(--border)}
+.callout{border-left:3px solid var(--cyan);background:#1d2530;padding:10px 14px;border-radius:0 4px 4px 0;margin:14px 0}
+.callout.warn{border-color:var(--amb);background:#2a2416}
+.callout.ok{border-color:var(--grn);background:#17261d}
+.callout.lime{border-color:var(--handle);background:#24281a}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:14px 0}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:14px}
+.card h4{margin:0 0 6px;color:#eee;font-size:15px}
+.card .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:3px;color:#111;margin-bottom:8px}
+.card p{font-size:13.5px;margin:6px 0 0}
+.fig{background:var(--frame);border:1px solid var(--border);border-radius:6px;padding:14px;margin:14px 0}
+.fig figcaption{color:var(--muted);font-size:12px;margin-top:6px;text-align:center}
+.st{font-weight:700}.st.ok{color:var(--grn)}.st.warn{color:var(--amb)}.st.todo{color:var(--cyan)}
+.timeline{position:relative;margin:16px 0;padding-left:22px;border-left:2px solid var(--border)}
+.timeline .ph{position:relative;margin-bottom:18px}
+.timeline .ph::before{content:"";position:absolute;left:-29px;top:5px;width:12px;height:12px;border-radius:50%;background:var(--panel);border:2px solid var(--handle)}
+.timeline .ph.now::before{background:var(--handle)}
+.timeline .d{color:var(--handle);font-weight:700;font-size:13px}
+.timeline .t{color:#eee;font-weight:700}
+@media (max-width:900px){nav{display:none}main{margin-left:0;padding:24px}.cards{grid-template-columns:1fr}}
+@media print{nav{display:none}main{margin:0;max-width:none}body{background:#fff;color:#222}h1,h2,h3,b{color:#000}pre,code,.fig,.card,th{background:#f4f4f4;color:#222}}
+</style>
+</head>
+<body>
+<nav>
+  <div class="logo">MA<span>P</span>A</div>
+  <div class="sub">Diffusion spatialisée multi-nœuds<br>ELECTRO-CREA · v0.2 · 10/11/2026</div>
+  <a href="#objectif">1. Objectif</a>
+  <a href="#carte">2. La carte nœud</a>
+  <a class="l2" href="#mesures">État mesuré de la carte</a>
+  <a href="#archi">3. Architecture</a>
+  <a class="l2" href="#routeur">Pourquoi un routeur ?</a>
+  <a href="#modes">4. Modes de diffusion</a>
+  <a href="#sync">5. Synchronisation</a>
+  <a href="#noeuds">6. Gestion des nœuds</a>
+  <a href="#app">7. Application maître</a>
+  <a href="#firmware">8. Firmware</a>
+  <a href="#protocole">9. Protocole</a>
+  <a href="#depot">10. Dépôt</a>
+  <a href="#planning">11. Planning</a>
+  <a href="#budget">12. Budget</a>
+  <a href="#risques">13. Risques</a>
+  <a href="#decisions">14. Décisions</a>
+  <a class="cta" href="../app/maquette/mapa_master.html">Ouvrir la maquette ▶</a>
+</nav>
+
+<main>
+<h1>MAPA — Mobile and Performative Acousmonium</h1>
+<div class="meta">Documentation technique v0.2 · 10 novembre 2026 · ELECTRO-CREA<br>
+Système de diffusion multi-nœuds spatialisée · Nathalie / Micromondes / Ici l'Onde (CNCM Dijon) · plateforme réutilisable pour d'autres projets</div>
+
+<!-- ============================================================ -->
+<h2 id="objectif"><span class="n">1</span>Objectif</h2>
+<p>Construire une plateforme réutilisable composée d'une <b>application maître sur Mac</b> (JUCE, même socle que Sp3ctra_VST) et de <b>N nœuds audio sans fil</b> (ESP32-Audio-Kit, un par enceinte, avec lecteur microSD). Elle doit permettre de :</p>
+<ol>
+  <li>envoyer les fichiers à jouer sur chaque nœud ;</li>
+  <li>lancer, arrêter et enchaîner des lectures <b>synchronisées</b> ;</li>
+  <li>régler les paramètres de lecture et d'effets par nœud ;</li>
+  <li>ajouter un nouveau nœud en quelques secondes ;</li>
+  <li><b>placer les nœuds sur un plan</b> conforme à la salle pour spatialiser et doser les volumes ;</li>
+  <li><b>streamer</b> en temps réel une source ou une pièce électroacoustique ;</li>
+  <li>piloter le tout au <b>contrôleur MIDI</b> (besoin de la pièce : un fader par oiseau) et en OSC (tablette, téléphone).</li>
+</ol>
+<div class="callout">Pas de Bluetooth : il n'est ni assez robuste ni synchronisable pour une quinzaine d'enceintes. On utilise un <b>réseau Wi-Fi dédié</b>, la lecture locale synchronisée pour les pièces écrites, le streaming pour le live, et <b>les deux modes dans le même système</b>.</div>
+
+<!-- ============================================================ -->
+<h2 id="carte"><span class="n">2</span>La carte nœud : ESP32-Audio-Kit V2.2 (Ai-Thinker, ESP32-A1S)</h2>
+<table>
+<tr><th>Élément</th><th>Caractéristique</th><th>Usage dans MAPA</th></tr>
+<tr><td>SoC</td><td>ESP32 bicœur 240 MHz, Wi-Fi 2,4 GHz b/g/n, BLE</td><td>Cœur 0 : réseau · cœur 1 : audio</td></tr>
+<tr><td>Mémoire</td><td>520 Ko SRAM + PSRAM <b>8 Mo mesurés</b> (4 Mo adressables par l'ESP32) + flash <b>4 Mo mesurés</b></td><td>Tampons de gigue et de lecture SD en PSRAM</td></tr>
+<tr><td>Codec</td><td><b>ES8388</b> sur la carte reçue (l'AC101 existe sur d'autres lots)</td><td>DAC/ADC I2S</td></tr>
+<tr><td>Sorties</td><td>Jack casque 3,5 mm, 2 connecteurs HP (ampli 2 × 3 W / 4 Ω)</td><td>Ligne vers enceinte active (ANKER en AUX) <b>ou</b> HP passif direct</td></tr>
+<tr><td>Entrées</td><td>2 micros intégrés, entrée ligne/micro casque</td><td>Retour d'écoute, mesure de salle (plus tard)</td></tr>
+<tr><td>Stockage</td><td>Lecteur microSD (SDMMC)</td><td>Fichiers de la pièce</td></tr>
+<tr><td>Alimentation</td><td>USB 5 V ou LiPo 3,7 V avec charge intégrée</td><td>Autonomie des enceintes portées</td></tr>
+<tr><td>Interface</td><td>6 touches, 2 LED, DIP switch (partage GPIO SD/JTAG/touches)</td><td>Identification, play/stop de secours</td></tr>
+<tr><td>Horloge audio</td><td><b>APLL</b> de l'ESP32 (fréquence I2S ajustable finement)</td><td>Asservissement de l'horloge audio sur le maître (§5)</td></tr>
+</table>
+
+<div class="cards">
+  <div class="card"><span class="tag" style="background:var(--cyan)">VARIANTE A</span><h4>Enceinte active du commerce</h4><p>ANKER Soundcore ou équivalent. La carte sort en ligne sur l'entrée AUX. C'est la plus simple, celle que Nathalie a déjà prévue.</p></div>
+  <div class="card"><span class="tag" style="background:var(--amb)">VARIANTE B</span><h4>Module intégré</h4><p>Carte, LiPo, HP passif et ampli intégré dans un boîtier imprimé en 3D. Plus léger, moins cher, homogène. À envisager pour la création au printemps 2027.</p></div>
+  <div class="card"><span class="tag" style="background:var(--grn)">ASTUCE</span><h4>2 voix par carte</h4><p>Chaque carte est stéréo : avec 2 HP passifs, 6 cartes suffisent pour 12 oiseaux si la dramaturgie l'accepte.</p></div>
+</div>
+
+<h3 id="mesures">État mesuré de la carte branchée (10/11/2026)</h3>
+<table>
+<tr><th>Point</th><th>Résultat</th><th>Statut</th></tr>
+<tr><td>Liaison USB-série</td><td>CP2102 (VID 0x10C4 / PID 0xEA60) → <code>/dev/cu.usbserial-0001</code>, port micro-USB <b>UART</b></td><td class="st ok">OK</td></tr>
+<tr><td>Puce</td><td>ESP32-D0WD-V3, révision v3.1, quartz 40 MHz, Wi-Fi + BT, bicœur 240 MHz</td><td class="st ok">OK</td></tr>
+<tr><td>MAC Wi-Fi / BLE</td><td><code>70:4b:ca:25:4a:98</code> / <code>70:4b:ca:25:4a:9a</code></td><td class="st ok">OK</td></tr>
+<tr><td>Flash</td><td>ID 5e/4016, <b>4 Mo</b> (l'annonce disait 8 Mo), alimentation 3,3 V, mode DOUT 40 MHz</td><td class="st warn">4 Mo et non 8 Mo</td></tr>
+<tr><td>Firmware d'usine</td><td>Ai-Thinker « B&amp;T » v1.1.0, ESP-IDF v3.3.2, compilé le 08/06/2021 ; partitions <code>nvs</code> · <code>phy_init</code> · <code>factory</code> (1 Mo)</td><td class="st ok">Identifié</td></tr>
+<tr><td>Sauvegarde du firmware d'usine</td><td><code>hardware/backup/esp32-audiokit_704bca254a98_factory_0-0x110000.bin</code> (bootloader, partitions, NVS, application ; 1 114 112 octets)<br>sha256 <code>f51d8019…593dd624</code><br>Échecs « serial noise » à 921600 et 460800 bauds (liaison via le dock Thunderbolt) ; réussite à 230400 bauds</td><td class="st ok">OK à 230400 bauds</td></tr>
+<tr><td>PSRAM</td><td>8 Mo détectés par le firmware MAPA, 4 Mo adressables (limite de l'ESP32), test mémoire OK</td><td class="st ok">OK (11/11)</td></tr>
+<tr><td>Codec</td><td>Scan I2C : un seul périphérique en <code>0x10</code> → <b>ES8388</b> ; registres relus conformes</td><td class="st ok">ES8388 (11/11)</td></tr>
+<tr><td>microSD</td><td>SDHC 16 Go, contrôleur SDMMC en mode 1 bit à 40 MHz. Lecture séquentielle <b>3,9 Mo/s</b> (≈ 40 pistes mono 48 kHz/16 bits), écriture <b>1,9 Mo/s</b></td><td class="st ok">OK : mode ② réaliste</td></tr>
+<tr><td>Wi-Fi + maître</td><td>Connexion WPA2 2,4 GHz, découverte par l'app, synchro d'horloge (RTT 4 à 6 ms), PLAY horodaté, fondu de STOP</td><td class="st ok">OK (11/11)</td></tr>
+<tr><td>Synchro</td><td>Filtre RTT + régression : erreur simulée 81 µs RMS / 0,22 ms max ; sur la carte, 0 correction pendant deux lectures, écart 60 µs. Dérive mesurée Mac ↔ carte : −21 ppm</td><td class="st warn">À mesurer à 2 cartes</td></tr>
+<tr><td>Envoi de fichiers</td><td>HTTP PUT depuis l'app : <b>0,52 Mo/s</b> (Mac et carte sur le même point d'accès Wi-Fi), soit ≈ 2 min pour 10 min de son mono</td><td class="st ok">OK</td></tr>
+</table>
+<div class="callout warn"><b>Conséquences.</b> Avec 4 Mo de flash, la mise à jour sans fil (OTA, deux emplacements d'application) reste possible : 2 × 1,5 Mo, plus NVS. Il faut seulement une table de partitions sur mesure. Pour flasher en série, préférer un port USB direct du Mac (pas le dock) ou se limiter à 230400 bauds.</div>
+
+<!-- ============================================================ -->
+<h2 id="archi"><span class="n">3</span>Architecture générale</h2>
+<figure class="fig">
+<svg viewBox="0 0 900 380" width="100%" font-family="-apple-system,sans-serif" font-size="13">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#888"/></marker></defs>
+  <!-- inputs -->
+  <g fill="#b8c4d0">
+    <rect x="10" y="40" width="150" height="34" rx="4" fill="#282828" stroke="#e0a24a"/><text x="85" y="62" text-anchor="middle" fill="#e0a24a">Contrôleur MIDI</text>
+    <rect x="10" y="88" width="150" height="34" rx="4" fill="#282828" stroke="#00d9ff"/><text x="85" y="110" text-anchor="middle" fill="#00d9ff">DAW / Max (BlackHole)</text>
+    <rect x="10" y="136" width="150" height="34" rx="4" fill="#282828" stroke="#b44dff"/><text x="85" y="158" text-anchor="middle" fill="#b44dff">iPad · TouchOSC</text>
+  </g>
+  <path d="M160,57 L250,80" stroke="#888" marker-end="url(#ar)"/><path d="M160,105 L250,105" stroke="#888" marker-end="url(#ar)"/><path d="M160,153 L250,130" stroke="#888" marker-end="url(#ar)"/>
+  <!-- master -->
+  <rect x="250" y="30" width="400" height="150" rx="6" fill="#20202a" stroke="#dcff3c" stroke-width="1.5"/>
+  <text x="450" y="56" text-anchor="middle" fill="#eee" font-weight="700" font-size="15">MAPA Master (Mac, JUCE)</text>
+  <g fill="#b8c4d0" font-size="12">
+    <text x="270" y="84">▸ Plan 2D · Mixer · Cues</text><text x="470" y="84">▸ Spatialisation DBAP</text>
+    <text x="270" y="106">▸ Gestion des nœuds · OTA</text><text x="470" y="106">▸ Synchro de fichiers</text>
+    <text x="270" y="128">▸ Horloge maître (sync)</text><text x="470" y="128">▸ Envoi audio UDP</text>
+    <text x="270" y="150">▸ MIDI learn · serveur OSC</text><text x="470" y="150">▸ Journal / diagnostic</text>
+  </g>
+  <!-- router -->
+  <path d="M450,180 L450,214" stroke="#888" marker-end="url(#ar)"/><text x="460" y="202" fill="#888" font-size="11">Ethernet</text>
+  <rect x="330" y="216" width="240" height="44" rx="5" fill="#282828" stroke="#45ff8c"/>
+  <text x="450" y="236" text-anchor="middle" fill="#45ff8c" font-weight="700">Routeur Wi-Fi dédié</text>
+  <text x="450" y="252" text-anchor="middle" fill="#888" font-size="11">SSID « MAPA » · 2,4 GHz · canal fixe</text>
+  <!-- nodes -->
+  <g font-size="12">
+    <g transform="translate(60,320)"><circle r="24" fill="#20202a" stroke="#00d9ff" stroke-width="3"/><text y="4" text-anchor="middle" fill="#eee">N1</text><text y="44" text-anchor="middle" fill="#888">SD</text></g>
+    <g transform="translate(200,320)"><circle r="24" fill="#20202a" stroke="#ff2ed0" stroke-width="3"/><text y="4" text-anchor="middle" fill="#eee">N2</text><text y="44" text-anchor="middle" fill="#888">SD</text></g>
+    <g transform="translate(340,320)"><circle r="24" fill="#20202a" stroke="#b44dff" stroke-width="3"/><text y="4" text-anchor="middle" fill="#eee">N3</text><text y="44" text-anchor="middle" fill="#888">SD</text></g>
+    <text x="450" y="325" text-anchor="middle" fill="#888" font-size="20">…</text>
+    <g transform="translate(560,320)"><circle r="24" fill="#20202a" stroke="#ffb020" stroke-width="3"/><text y="4" text-anchor="middle" fill="#eee">N12</text><text y="44" text-anchor="middle" fill="#888">SD</text></g>
+    <g transform="translate(780,320)"><rect x="-44" y="-22" width="88" height="44" rx="4" fill="#20202a" stroke="#555" stroke-dasharray="4 3"/><text y="-2" text-anchor="middle" fill="#888">RPi</text><text y="14" text-anchor="middle" fill="#666" font-size="10">maître autonome</text></g>
+  </g>
+  <g stroke="#45ff8c" stroke-dasharray="3 4" opacity=".7">
+    <path d="M400,260 L80,298"/><path d="M420,260 L215,298"/><path d="M440,260 L350,296"/><path d="M480,260 L545,298"/><path d="M520,260 L740,300"/>
+  </g>
+  <g fill="#888" font-size="11"><text x="700" y="60">OSC/UDP : contrôle</text><text x="700" y="78">HTTP/TCP : fichiers, OTA</text><text x="700" y="96">UDP binaire : audio</text><text x="700" y="114">mDNS : découverte</text></g>
+</svg>
+<figcaption>Le Mac est relié au routeur en Ethernet ; les nœuds en Wi-Fi. Le Raspberry Pi est une option (maître autonome sans ordinateur).</figcaption>
+</figure>
+<ul>
+  <li>Le Mac est relié au routeur <b>en Ethernet</b>, pour ne pas consommer de temps d'antenne Wi-Fi.</li>
+  <li><b>Le temps critique repose sur une horloge commune.</b> Les commandes sont horodatées dans le futur (« joue à T + 300 ms ») plutôt qu'exécutées à réception, et la latence Wi-Fi variable cesse alors de compter.</li>
+  <li>Le contrôle passe en <b>OSC/UDP</b>, les fichiers en <b>HTTP/TCP</b>, l'audio streamé en <b>UDP binaire</b>.</li>
+  <li>Le nœud reste <b>autonome</b> : si le réseau tombe pendant une lecture locale, elle continue.</li>
+</ul>
+<h3 id="routeur">Pourquoi un routeur dédié plutôt que le Mac en point d'accès ?</h3>
+<p>Le Mac <b>peut</b> créer le réseau : <i>Réglages → Général → Partage → Partage Internet</i>, en partageant l'Ethernet vers le Wi-Fi. <b>C'est suffisant pour l'atelier</b> (phase 0, 2 à 6 cartes sur une table). Pour la scène, un routeur dédié s'impose, pour cinq raisons.</p>
+<table>
+<tr><th>Point</th><th>Mac en point d'accès</th><th>Routeur dédié</th></tr>
+<tr><td><b>Panne du Mac</b></td><td>Veille, plantage de l'app, redémarrage ou mise à jour : le réseau disparaît. Tous les nœuds et la tablette de contrôle décrochent en même temps</td><td>Le réseau survit. Les nœuds continuent leur lecture locale, et le Mac (ou un RPi de secours) se reconnecte et reprend la main</td></tr>
+<tr><td><b>Placement et portée</b></td><td>Antenne d'ordinateur portable, en régie, au bord de la salle, souvent posée sur la table. Les enceintes portées par le public s'en éloignent</td><td>Placé en hauteur au centre de l'espace, avec de meilleures antennes, et déplaçable</td></tr>
+<tr><td><b>Réglages radio</b></td><td>Limités au nom, au canal et au mot de passe ; aucune maîtrise des débits de base, du DTIM ou de la QoS</td><td>Canal, largeur, débits minimaux (désactiver le 802.11b), puissance, baux DHCP fixes par MAC (IP stables pour les nœuds)</td></tr>
+<tr><td><b>Nombre de clients</b></td><td>Non documenté ; fonction pensée pour partager une connexion avec quelques appareils</td><td>Conçu pour des dizaines de clients</td></tr>
+<tr><td><b>Pérennité</b></td><td>Le Partage Internet change de comportement selon les versions de macOS, et le Mac ne peut plus utiliser son Wi-Fi pour autre chose</td><td>Indépendant de l'ordinateur : le même réseau sert au Mac, à un autre portable ou au RPi</td></tr>
+</table>
+<div class="callout ok"><b>Recommandation.</b>
+<ul>
+<li><b>Phase 0 et ateliers :</b> le Partage Internet du Mac, sans achat.</li>
+<li><b>Jusqu'à environ 6 nœuds :</b> un mini-routeur de voyage (type GL.iNet, ~30–40 €, alimenté en USB, logeable dans un flight-case).</li>
+<li><b>Pour 12–15 nœuds en salle :</b> un routeur ou point d'accès plus solide.</li>
+</ul>
+Le firmware est le même dans tous les cas : seul le SSID change.</div>
+
+<!-- ============================================================ -->
+<h2 id="modes"><span class="n">4</span>Les trois modes de diffusion</h2>
+<div class="cards">
+  <div class="card"><span class="tag" style="background:var(--handle)">① PRIORITÉ DÉCEMBRE</span><h4>Lecture locale synchronisée</h4>
+    <p>Chaque nœud lit <b>son</b> fichier depuis la SD, et le maître envoie start/stop/volume. 12 fichiers = 12 voix = 12 oiseaux = 12 nœuds. Les volumes se règlent en temps réel au MIDI, avec une rampe côté nœud pour éviter les clics. Aucune perte audio possible.</p></div>
+  <div class="card"><span class="tag" style="background:var(--vio)">② HYBRIDE</span><h4>Multipiste local + matrice DBAP</h4>
+    <p>Les mêmes K pistes (4 à 8) sont présentes sur <b>toutes</b> les SD. Chaque nœud les mixe selon une matrice de gains source × nœud calculée depuis le plan. On obtient de <b>vraies sources virtuelles mobiles</b> alors que seuls quelques octets de gains transitent sur le réseau.</p></div>
+  <div class="card"><span class="tag" style="background:var(--cyan)">③ LIVE</span><h4>Streaming temps réel</h4>
+    <p>Un flux mono UDP unicast par nœud, depuis CoreAudio (BlackHole) ou un plugin « MAPA Send ». Compression ADPCM ou Opus en option, tampon de gigue de 60 à 150 ms, latence globale d'environ 100 à 200 ms.</p></div>
+</div>
+<div class="callout warn"><b>Bilan de débit du mode ③.</b> 48 kHz/16 bits mono ≈ 0,77 Mb/s par nœud, soit environ 12 Mb/s pour 15 nœuds. C'est faisable sur un AP dédié propre, mais en limite à 2,4 GHz dans une salle pleine (téléphones du public, corps qui absorbent). On n'utilise <b>jamais le multicast en Wi-Fi</b> : il est émis au débit de base, lent et non acquitté. Côté nœud, la lecture SD du mode ② (8 pistes ≈ 770 Ko/s) est à valider en phase 0.</div>
+
+<!-- ============================================================ -->
+<h2 id="sync"><span class="n">5</span>Synchronisation, le point dur</h2>
+<h3>5.1 Horloge commune</h3>
+<p>Protocole de type NTP simplifié sur UDP, quelques fois par seconde. On ne garde que les échanges au <b>RTT minimal</b> (filtre sur fenêtre glissante) et on estime l'<b>offset</b> et la <b>dérive</b> de chaque nœud. Précision visée : <b>≤ 1 ms</b> entre nœuds.</p>
+<figure class="fig">
+<svg viewBox="0 0 900 230" width="100%" font-family="-apple-system,sans-serif" font-size="12">
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#dcff3c"/></marker>
+  <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#45ff8c"/></marker></defs>
+  <text x="20" y="54" fill="#eee" font-weight="700">Maître</text><line x1="90" y1="50" x2="880" y2="50" stroke="#555"/>
+  <text x="20" y="164" fill="#eee" font-weight="700">Nœud</text><line x1="90" y1="160" x2="880" y2="160" stroke="#555"/>
+  <path d="M140,50 L240,158" stroke="#dcff3c" marker-end="url(#a2)"/><text x="122" y="40" fill="#dcff3c">t1</text><text x="236" y="178" fill="#dcff3c">t2</text>
+  <path d="M270,160 L380,52" stroke="#45ff8c" marker-end="url(#a3)"/><text x="262" y="178" fill="#45ff8c">t3</text><text x="378" y="40" fill="#45ff8c">t4</text>
+  <text x="140" y="110" fill="#888">ping</text><text x="335" y="110" fill="#888">pong</text>
+  <text x="430" y="92" fill="#b8c4d0">offset = ((t2 − t1) + (t3 − t4)) / 2</text>
+  <text x="430" y="112" fill="#b8c4d0">RTT = (t4 − t1) − (t3 − t2) → on garde les plus faibles</text>
+  <path d="M560,50 L640,158" stroke="#00d9ff" marker-end="url(#a2)"/><text x="530" y="40" fill="#00d9ff">/play … t_start = T + 300 ms</text>
+  <line x1="760" y1="30" x2="760" y2="200" stroke="#ffb020" stroke-dasharray="4 3"/><text x="768" y="214" fill="#ffb020">T + 300 ms : tous les nœuds démarrent</text>
+  <rect x="640" y="150" width="120" height="20" fill="#ffb020" opacity=".15"/><text x="648" y="196" fill="#888">pré-chargement SD</text>
+</svg>
+<figcaption>Échange d'horloge puis départ horodaté : la latence réseau n'intervient plus dans l'instant de démarrage.</figcaption>
+</figure>
+<h3>5.2 Dérive des horloges audio</h3>
+<p>Les quartz dérivent de ±20 ppm. Sur 10 minutes, deux nœuds peuvent s'écarter de <b>24 ms</b>. <b>Solution : asservir l'APLL de l'I2S</b> de chaque nœud sur l'horloge maître. Le nœud compare sa position de lecture (en échantillons) au temps maître et corrige la fréquence d'échantillonnage de quelques ppm. La correction est inaudible et sans rééchantillonnage logiciel. En streaming, le même asservissement se fait sur le niveau de remplissage du tampon de gigue.</p>
+<h3>5.3 Démarrage et rattrapage</h3>
+<p><code>/mapa/play</code> transporte un temps maître de départ (≈ maintenant + 300 ms) et une position dans le fichier. Chaque nœud pré-charge, attend l'instant et démarre à l'échantillon près. Un nœud qui revient (redémarrage, reconnexion) calcule sa position et <b>rattrape la lecture en cours</b>.</p>
+
+<!-- ============================================================ -->
+<h2 id="noeuds"><span class="n">6</span>Gestion des nœuds : ajout, identification, mise à jour</h2>
+<p>Objectif : ajouter un nœud en <b>moins d'une minute</b>, sans compétence technique.</p>
+<ol>
+  <li>Premier flash du firmware en USB (une seule fois, en atelier).</li>
+  <li>Réseau : SSID « MAPA » intégré par défaut, ou un fichier <code>mapa.cfg</code> sur la SD, ou un portail captif de secours (le nœud crée son propre AP s'il ne trouve aucun réseau).</li>
+  <li>Le nœud s'annonce (mDNS <code>_mapa._udp</code> et heartbeat) et apparaît dans l'app, zone « Nouveaux appareils ».</li>
+  <li><b>Identification réciproque :</b> dans l'app, « Identifier » fait clignoter la LED et biper le nœud ; sur le nœud, un appui sur <b>KEY1</b> fait clignoter son icône dans l'app.</li>
+  <li>On le glisse sur le plan et on le nomme (« Rouge-gorge »). Nom, couleur et réglages sont stockés <b>dans le nœud</b> (NVS) et dans le projet.</li>
+</ol>
+<p><b>Identité</b> : l'adresse MAC. <b>État remonté</b> en continu : firmware, IP, RSSI, espace SD, fichiers présents avec empreinte, état de lecture, tension batterie (si un pont diviseur est accessible sur la carte). <b>Mise à jour OTA</b> de tous les nœuds en un clic.</p>
+
+<!-- ============================================================ -->
+<h2 id="app"><span class="n">7</span>Application maître (JUCE)</h2>
+<div class="callout lime"><b>Maquette interactive :</b> <a href="../app/maquette/mapa_master.html">app/maquette/mapa_master.html</a>. Fichier HTML autonome, à ouvrir dans Chrome ou à coller dans un artifact Claude. Elle simule le réseau et affiche dans son journal les messages OSC que l'app réelle enverra. Le Web MIDI y fonctionne avec un vrai contrôleur.</div>
+<p>L'application reprend la chaîne de Sp3ctra_VST (JUCE, CMake, Standalone puis VST3/AU) et réutilise son moteur de <b>mapping MIDI</b>, ses threads UDP et sa charte graphique (lime <code>#dcff3c</code> pour ce qu'on touche, couleur d'identité pour ce qu'on regarde).</p>
+<table>
+<tr><th>Vue</th><th>Contenu</th></tr>
+<tr><td><b>Plan</b></td><td>Image de fond de la salle calibrée en mètres ; nœuds déplaçables ; zone public ; sources virtuelles (modes ②/③) avec trajectoires ; halo de niveau en temps réel</td></tr>
+<tr><td><b>Mixer</b></td><td>Une tranche par nœud : fader, mute/solo, vumètre (retour du nœud), MIDI learn, EQ 3 bandes, passe-haut, délai de compensation, état réseau et batterie</td></tr>
+<tr><td><b>Fichiers</b></td><td>Bibliothèque ; affectation fichier → nœud ; <b>synchronisation différentielle</b> par empreinte ; progression par nœud</td></tr>
+<tr><td><b>Cues</b></td><td>Liste de cues (gains, fondus, durées) ; GO au clavier, au MIDI ou en OSC ; enregistrement de l'état courant</td></tr>
+<tr><td><b>Inspecteur</b></td><td>Nom, couleur, fichier, effets, identification, OTA, diagnostic (RSSI, offset d'horloge, dérive, pertes)</td></tr>
+</table>
+<h3>Spatialisation</h3>
+<p><b>DBAP</b> (Distance-Based Amplitude Panning) par défaut : il convient aux dispositions <b>irrégulières et mobiles</b> et n'impose pas de <i>sweet spot</i>. Le gain d'une source pour le nœud <i>i</i> vaut <code>g_i = k / d_i^a</code>, avec <code>d_i = √(dx² + dy² + flou²)</code>, <code>a = rolloff / 6,02</code> et <code>k</code> qui normalise <code>Σ g_i² = 1</code>. VBAP est prévu en option pour les dispositions en cercle.</p>
+<div class="callout">Spécificité de la pièce : les enceintes <b>bougent</b> (portées par le public et par Nathalie), donc le plan diverge de la réalité. En v1, on assume le plan comme une <b>console de mixage géographique</b> que l'on repositionne à la main. Le suivi de position réel (UWB) est une extension possible, hors budget actuel.</div>
+<h3>Effets</h3>
+<ul>
+  <li><b>Sur le nœud</b> (mono, CPU ESP32) : gain avec rampe, fondus, EQ paramétrique (biquads), HPF/LPF, délai ou écho filtré, limiteur de protection HP.</li>
+  <li><b>Sur le maître</b> (mode ③) : tout ce que JUCE ou le DAW permet, avant l'envoi.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="firmware"><span class="n">8</span>Firmware nœud</h2>
+<p><b>ESP-IDF 5.x en C</b>, FreeRTOS, sans ESP-ADF (trop lourd pour piloter finement l'APLL et les priorités). Le pilote codec reste minimal (registres ES8388 ou AC101 en I2C), avec SDMMC 1 bit et I2S en DMA.</p>
+<table>
+<tr><th>Tâche</th><th>Cœur</th><th>Rôle</th></tr>
+<tr><td><code>audio_out</code></td><td>1, prio max</td><td>Mixage, effets, écriture I2S, asservissement APLL</td></tr>
+<tr><td><code>sd_reader</code></td><td>1</td><td>Lecture SD vers anneaux en PSRAM (1 à K pistes)</td></tr>
+<tr><td><code>net_ctrl</code></td><td>0</td><td>Serveur OSC, sync d'horloge, heartbeat</td></tr>
+<tr><td><code>net_stream</code></td><td>0</td><td>Réception UDP audio, tampon de gigue, décodage ADPCM/Opus</td></tr>
+<tr><td><code>http</code></td><td>0</td><td>Upload de fichiers vers la SD, OTA</td></tr>
+<tr><td><code>ui</code></td><td>0</td><td>Touches, LED, mode secours (play/stop local sans réseau)</td></tr>
+</table>
+<p><b>Mode secours sans réseau :</b> KEY1 = play/stop du fichier par défaut. C'est la solution de repli évoquée par Nathalie (« allumer les enceintes une à une à un TOP »).</p>
+<p><b>Table de partitions prévue (flash 4 Mo) :</b></p>
+<pre>nvs       data  nvs     0x9000    0x5000
+otadata   data  ota     0xe000    0x2000
+phy_init  data  phy     0x10000   0x1000
+ota_0     app   ota_0   0x20000   0x180000   (1,5 Mo)
+ota_1     app   ota_1   0x1A0000  0x180000   (1,5 Mo)
+storage   data  spiffs  0x320000  0xE0000    (sons système : bip d'identification…)</pre>
+
+<!-- ============================================================ -->
+<h2 id="protocole"><span class="n">9</span>Protocole</h2>
+<h3>Contrôle : OSC/UDP, port 9000 (nœud) / 9001 (maître)</h3>
+<pre>/mapa/hello        id fw ip rssi bat sd_free state         (nœud → maître, 1 Hz)
+/mapa/sync/ping    t1                                      (maître → nœud)
+/mapa/sync/pong    t1 t2 t3                                (nœud → maître)
+/mapa/play         track file t_start_master_us pos_smp [loop]
+/mapa/stop         t_master_us fade_ms
+/mapa/gain         track gain ramp_ms                      (coalescé, ≤ 20–50 Hz)
+/mapa/matrix       g0 g1 … gK                              (mode ②)
+/mapa/fx/eq        band freq gain q
+/mapa/fx/hpf       freq
+/mapa/fx/delay     ms
+/mapa/identify     duration_ms
+/mapa/config       name color …
+/mapa/key          n press|release                         (nœud → maître)
+/mapa/meter        rms peak                                (nœud → maître, 20 Hz)</pre>
+<h3>Fichiers et OTA : HTTP</h3>
+<pre>PUT  /files/&lt;nom&gt;      → écrit sur la SD, renvoie l'empreinte sha256
+GET  /files            → liste + tailles + empreintes
+POST /ota              → image firmware, bascule ota_0 ↔ ota_1</pre>
+<h3>Audio streamé : UDP, port 9100</h3>
+<pre>magic(4) | seq(4) | t_master_first_sample_us(8) | format(1) | n_samples(2) | payload
+paquets de 5 à 10 ms · PCM16 ou IMA-ADPCM 4:1 ou Opus</pre>
+<div class="callout"><b>Transferts.</b> 10 min mono 48 kHz/16 bits ≈ 58 Mo, soit environ 1 min par nœud en Wi-Fi. Le remplissage se fait <b>à l'installation</b> (synchro différentielle), avec la copie directe des SD en secours. Il faut des noms de fichiers en ASCII (FAT).</div>
+
+<!-- ============================================================ -->
+<h2 id="depot"><span class="n">10</span>Organisation du dépôt</h2>
+<pre>Workspace_MAPA/
+├── PROPOSITION_MAPA.md      proposition (source texte)
+├── docs/index.html          cette documentation
+├── app/
+│   ├── maquette/            maquette HTML interactive de l'interface
+│   └── source/              JUCE : nodes, spatial, mixer, cues, files, midi, osc, stream, ui
+├── firmware/                ESP-IDF : main/, components/{codec,player,sync,net,stream,fx}
+├── protocol/                spécification OSC/UDP + en-têtes C partagés
+├── tools/                   CLI Python de test (ping, play, upload, mesure de synchro)
+└── hardware/
+    └── backup/              sauvegarde du firmware d'usine de chaque carte</pre>
+
+<!-- ============================================================ -->
+<h2 id="planning"><span class="n">11</span>Planning</h2>
+<p>Jalons MAPA : <b>v1 fonctionnelle en décembre</b>, <b>résidence au PIC semaine du 18/01/2027</b> (sortie de résidence le 24/01), <b>création au printemps 2027</b>.</p>
+<div class="timeline">
+  <div class="ph now"><div class="d">10 → 22 nov. 2026</div><div class="t">Phase 0, mise en route</div>
+    Fait le 11/11 : carte, codec ES8388, PSRAM, lecture WAV depuis la SD, Wi-Fi, OSC, synchro, débit SD (mode ② validé en débit). Reste : précision de synchro mesurée sur 2 cartes ; achat des cartes et du routeur. <i>Livrable : note technique et décision sur le mode ②.</i></div>
+  <div class="ph"><div class="d">23 nov. → 20 déc. 2026</div><div class="t">Phase 1, lecture synchronisée : v1 MAPA</div>
+    Firmware : player SD, sync d'horloge, départ horodaté, gain avec rampe, upload HTTP, mode secours. App : découverte, plan 2D, mixer, MIDI learn, play/stop, synchro de fichiers. <i>Livrable : 6 nœuds, puis 12.</i></div>
+  <div class="ph"><div class="d">janv. 2027 (avant le 18)</div><div class="t">Phase 2, robustesse scène</div>
+    Asservissement APLL, reconnexion et rattrapage, cues et fondus, EQ/HPF, batterie, OTA, tests en conditions réelles. <i>Livrable : version de résidence PIC.</i></div>
+  <div class="ph"><div class="d">févr. → printemps 2027</div><div class="t">Phase 3, spatialisation et streaming</div>
+    Mode ② (matrice DBAP), mode ③ (streaming ADPCM/Opus), trajectoires, plugin « MAPA Send », maître autonome sur RPi. <i>Livrable : version création.</i></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="budget"><span class="n">12</span>Budget matériel indicatif</h2>
+<table>
+<tr><th>Poste</th><th>Qté</th><th>Unitaire</th><th>Total</th></tr>
+<tr><td>ESP32-Audio-Kit</td><td>12 (+2 de rechange)</td><td>~15–20 €</td><td>~210–280 €</td></tr>
+<tr><td>microSD 16–32 Go</td><td>14</td><td>~5 €</td><td>~70 €</td></tr>
+<tr><td>Routeur Wi-Fi dédié</td><td>1</td><td>~50–80 €</td><td>~50–80 €</td></tr>
+<tr><td>Câbles jack/USB, accessoires</td><td>—</td><td>—</td><td>~30 €</td></tr>
+<tr class="total"><td>Sous-total variante A (ANKER en AUX)</td><td></td><td></td><td>~360–460 €</td></tr>
+<tr><td>Option variante B : LiPo 2000 mAh, HP passifs, boîtiers 3D</td><td>12</td><td>~15–25 €</td><td>~180–300 €</td></tr>
+</table>
+<p>Les 500 € couvrent <b>l'électronique de la variante A</b>, pas le temps de développement. Celui-ci est à valoriser à part ou à porter comme R&amp;D ELECTRO-CREA, puisque la plateforme resservira (Serpent Nu, Micro Contact…). Les enceintes ANKER sont à la charge du projet MAPA.</p>
+
+<!-- ============================================================ -->
+<h2 id="risques"><span class="n">13</span>Risques et parades</h2>
+<table>
+<tr><th>Risque</th><th>Parade</th></tr>
+<tr><td>Wi-Fi 2,4 GHz saturé (téléphones du public, corps qui absorbent)</td><td>AP dédié, canal fixe choisi sur place, débits 802.11b désactivés, lecture locale par défaut, nœuds autonomes en cas de coupure</td></tr>
+<tr><td>Dérive des horloges</td><td>Asservissement APLL (§5.2)</td></tr>
+<tr><td>Version du codec variable selon les lots</td><td>Détection automatique au démarrage (scan I2C), 2 pilotes</td></tr>
+<tr><td>Flash plus petite qu'annoncé (4 Mo mesurés)</td><td>Table de partitions sur mesure ; firmware sobre ; contrôle à réception de chaque lot</td></tr>
+<tr><td>Liaison USB-série fragile (bruit à ≥ 460800 bauds via le dock)</td><td>Flasher depuis un port direct du Mac ou à 230400 bauds ; ensuite, mises à jour OTA uniquement</td></tr>
+<tr><td>Autonomie batterie</td><td>Mesure et remontée de la tension, alerte dans l'app, test d'autonomie en phase 2</td></tr>
+<tr><td>Temps de transfert des fichiers</td><td>Synchro différentielle à l'installation ; copie directe des SD en secours</td></tr>
+<tr><td>Calendrier serré (décembre)</td><td>Périmètre v1 limité au mode ① ; modes ②/③ après la résidence</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="decisions"><span class="n">14</span>Décisions à prendre avec Nathalie</h2>
+<ol>
+  <li>Nombre de nœuds pour décembre (6 ? 12 ?) et choix de la variante A (ANKER) ou B (modules intégrés).</li>
+  <li>Format des 12 fichiers : durée, boucle ou non, 48 kHz/24 bits ?</li>
+  <li>Contrôleur MIDI visé (combien de faders ?) et souhait d'un contrôle sur tablette.</li>
+  <li>Besoin réel de sources virtuelles mobiles (mode ②) dès janvier, ou seulement du mouvement physique des enceintes ?</li>
+  <li>Date de la journée de travail commune au PIC (semaine du 18/01).</li>
+</ol>
+</main>
+</body>
+</html>
