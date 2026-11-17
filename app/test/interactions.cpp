@@ -111,6 +111,41 @@ static int transportV2Probe()
     pump(300);
     for(auto&n:birds())if(n.piecePosUs!=0){std::cerr<<"FAIL: STOP returns to the start"<<std::endl;return 1;}
 
+    // fichiers requis (lecteurs) envoyés au faux oiseau, puis export de carte SD
+    {
+        const auto dir=juce::File::createTempFile("mapa-sync");dir.createDirectory();
+        juce::Array<juce::File> wavs;
+        for(auto name:{"pad_a.wav","pad_b.wav"})
+        {
+            const auto f=dir.getChildFile(name);
+            std::unique_ptr<juce::OutputStream> os=std::make_unique<juce::FileOutputStream>(f);
+            juce::WavAudioFormat wavFmt;
+            auto w=wavFmt.createWriterFor(os,juce::AudioFormatWriterOptions{}.withSampleRate(48000).withNumChannels(1).withBitsPerSample(16));
+            juce::AudioBuffer<float> b(1,4800);b.clear();w->writeFromAudioSampleBuffer(b,0,4800);
+            w.reset();wavs.add(f);
+        }
+        FileSyncService fs(nm);
+        if(!fs.addFiles(wavs).isEmpty()){std::cerr<<"FAIL: sync library"<<std::endl;return 1;}
+        const auto target=birds()[1].mac;
+        PlayerSlot a;a.file="pad_a.wav";PlayerSlot b;b.file="pad_b.wav";
+        nm.setPlayerSlot(target,0,a);nm.setPlayerSlot(target,1,b);
+        if(!fs.syncNode(target)){std::cerr<<"FAIL: sync launched"<<std::endl;return 1;}
+        if(!waitFor([&]{return fs.transfer(target).state==FileSyncService::TransferState::Done;},15))
+            {std::cerr<<"FAIL: both required files sent ("<<fs.transfer(target).message<<")"<<std::endl;return 1;}
+        if(!waitFor([&]{for(auto&n:birds())if(n.mac==target)return fs.listing(target).ok&&fs.missingOn(n).isEmpty();return false;},8))
+            {std::cerr<<"FAIL: nothing missing on the bird after sync"<<std::endl;return 1;}
+        const auto card=dir.getChildFile("carte");card.createDirectory();
+        fs.scoreJson=[](const juce::String&){return DocSync::emptyScore();};
+        if(!fs.exportCard(target,card)||!waitFor([&]{return fs.transfer(target).state==FileSyncService::TransferState::Done;},10))
+            {std::cerr<<"FAIL: SD card export"<<std::endl;return 1;}
+        if(!card.getChildFile("pad_a.wav").existsAsFile()||!card.getChildFile("pad_b.wav").existsAsFile()
+           ||!card.getChildFile("mapa/players.json").loadFileAsString().contains("pad_b.wav")
+           ||!card.getChildFile("mapa/score.json").existsAsFile())
+            {std::cerr<<"FAIL: SD card content"<<std::endl;return 1;}
+        nm.setPlayers(target,{});
+        dir.deleteRecursively();
+    }
+
     // lecteurs et partition par DocSync, puis pad et point d'arrêt
     DocSync docs(nm);
     const juce::String score="{\"format\":\"mapa-score\",\"version\":1,\"voices_reserved\":1,"
@@ -136,7 +171,7 @@ static int transportV2Probe()
         {std::cerr<<"FAIL: GO resumes after the hold"<<std::endl;return 1;}
     nm.transportStop(50);
     nm.stop();
-    std::cout<<"Transport v2: play, pause, seek, resume, stop acknowledged despite 30 % losses; players and score pushed; pad toggled; hold point and GO"<<std::endl;
+    std::cout<<"Transport v2: play, pause, seek, resume, stop acknowledged despite 30 % losses; required files synced and SD card exported; players and score pushed; pad toggled; hold point and GO"<<std::endl;
     return 0;
 }
 

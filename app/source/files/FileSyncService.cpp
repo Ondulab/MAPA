@@ -5,6 +5,7 @@
 #include "files/FileSyncJob.h"
 #include "files/AudioConvert.h"
 #include "nodes/NodeManager.h"
+#include "players/PlayerSlot.h"
 #include "mapa_protocol.h"
 
 namespace
@@ -234,12 +235,45 @@ void FileSyncService::fetchListing (const juce::String& mac, const juce::String&
 // ---------------------------------------------------------------------------
 // Synchronisation
 // ---------------------------------------------------------------------------
+juce::StringArray FileSyncService::requiredFiles (const NodeInfo& n) const
+{
+    juce::StringArray names;
+    if (n.file.isNotEmpty())
+        names.add (n.file);
+    for (const auto& p : n.players)
+        if (p.defined())
+            names.addIfNotAlreadyThere (p.file);
+    if (montageFiles)
+        for (const auto& f : montageFiles (n.mac))
+            names.addIfNotAlreadyThere (f);
+    return names;
+}
+
+juce::StringArray FileSyncService::missingOn (const NodeInfo& n) const
+{
+    juce::StringArray missing;
+    const auto required = requiredFiles (n);
+    const juce::ScopedLock sl (lock);
+    auto l = listings.find (n.mac);
+    if (l == listings.end() || ! l->second.ok)
+        return missing;
+    for (const auto& name : required)
+    {
+        auto f = l->second.files.find (name);
+        const auto* item = findLocked (name);
+        if (f == l->second.files.end() || (item != nullptr && item->file.getSize() != f->second))
+            missing.add (name);
+    }
+    return missing;
+}
+
 bool FileSyncService::syncNode (const juce::String& mac)
 {
     if (cancelFlag && isBusy()) return false;
-    juce::String ip, assigned;
+    juce::String ip;
     int port = MAPA_PORT_HTTP;
     bool v2 = false;
+    juce::StringArray required;
     for (auto& n : nodes.snapshot())
         if (n.mac == mac && n.isOnline (nowMs(), nodes.timeoutMs()))
         {
@@ -251,33 +285,38 @@ bool FileSyncService::syncNode (const juce::String& mac)
             ip = n.ip;
             port = n.httpPort;
             v2 = n.isV2();
-            assigned = n.file;
+            required = requiredFiles (n);
         }
-    if (ip.isEmpty() || (ip == "127.0.0.1" && ! v2) || assigned.isEmpty())
+    if (ip.isEmpty() || (ip == "127.0.0.1" && ! v2) || required.isEmpty())
         return false;
 
-    LibraryItem item;
+    std::vector<LibraryItem> list;
     {
         const juce::ScopedLock sl (lock);
-        auto* it = findLocked (assigned);
-        if (it == nullptr || ! it->valid || ! it->file.existsAsFile())
+        for (const auto& name : required)
         {
-            nodes.log ("Fichiers : « "_u8 + assigned + " » est absent de la bibliothèque"_u8);
-            return false;
+            auto* it = findLocked (name);
+            if (it == nullptr || ! it->valid || ! it->file.existsAsFile())
+            {
+                nodes.log ("Fichiers : « "_u8 + name + " » est absent de la bibliothèque"_u8);
+                continue;
+            }
+            list.push_back (*it);
         }
+        if (list.empty())
+            return false;
         auto& t = transfers[mac];
         const auto ota = otaTransfers[mac].state;
         if (t.state == TransferState::Queued || t.state == TransferState::Running
             || ota == TransferState::Queued || ota == TransferState::Running)
             return false;
-        item = *it;
         t = {};
         t.state = TransferState::Queued;
-        t.name = item.name;
-        t.total = item.size;
+        t.name = list.front().name;
+        for (const auto& it : list) t.total += it.size;
     }
     cancelFlag = false;
-    pool.addJob ([this, mac, ip, port, item] { upload (mac, ip, port, item); });
+    pool.addJob ([this, mac, ip, port, list] { upload (mac, ip, port, list); });
     return true;
 }
 
@@ -285,11 +324,85 @@ int FileSyncService::syncAll()
 {
     int launched = 0;
     for (auto& n : nodes.snapshot())
-    {
-        if (n.file.isNotEmpty()) launched += syncNode (n.mac) ? 1 : 0;
-    }
+        if (! requiredFiles (n).isEmpty())
+            launched += syncNode (n.mac) ? 1 : 0;
     nodes.log (launched == 0 ? "Fichiers : rien à synchroniser"_u8 : "Fichiers : vérification de "_u8 + juce::String (launched) + (launched > 1 ? " oiseaux" : " oiseau"));
     return launched;
+}
+
+bool FileSyncService::exportCard (const juce::String& mac, const juce::File& root)
+{
+    if (! root.isDirectory())
+        return false;
+    std::vector<LibraryItem> list;
+    juce::String players, score;
+    for (auto& n : nodes.snapshot())
+        if (n.mac == mac)
+        {
+            players = PlayerDoc::toBirdJson (n.players);
+            score = scoreJson ? scoreJson (mac) : juce::String();
+            const juce::ScopedLock sl (lock);
+            for (const auto& name : requiredFiles (n))
+                if (auto* it = findLocked (name); it != nullptr && it->valid && it->file.existsAsFile())
+                    list.push_back (*it);
+        }
+    {
+        const juce::ScopedLock sl (lock);
+        auto& t = transfers[mac];
+        if (t.state == TransferState::Queued || t.state == TransferState::Running)
+            return false;
+        t = {};
+        t.state = TransferState::Queued;
+        t.name = "carte SD"_u8;
+        for (const auto& it : list) t.total += it.size;
+    }
+    cancelFlag = false;
+    pool.addJob ([this, mac, root, list, players, score] { writeCard (mac, root, list, players, score); });
+    return true;
+}
+
+void FileSyncService::writeCard (juce::String mac, juce::File root, std::vector<LibraryItem> list, juce::String players,
+                                 juce::String score)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        transfers[mac].state = TransferState::Running;
+        transfers[mac].startMs = nowMs();
+    }
+    juce::String error;
+    juce::int64 done = 0;
+    for (size_t k = 0; k < list.size() && error.isEmpty(); ++k)
+    {
+        if (cancelFlag) { error = "annulé"_u8; break; }
+        const auto& it = list[k];
+        {
+            const juce::ScopedLock sl (lock);
+            transfers[mac].name = it.name + " (" + juce::String ((int) k + 1) + "/" + juce::String ((int) list.size()) + ")";
+            transfers[mac].sent = done;
+        }
+        const auto dst = root.getChildFile (it.name);
+        if (! (dst.existsAsFile() && dst.getSize() == it.size && dst.getLastModificationTime() >= it.file.getLastModificationTime())
+            && ! it.file.copyFileTo (dst))
+            error = "copie de « "_u8 + it.name + " » impossible (carte pleine ou protégée ?)"_u8;
+        done += it.size;
+    }
+    if (error.isEmpty())
+    {
+        const auto dir = root.getChildFile ("mapa");
+        if (dir.createDirectory().failed()
+            || ! dir.getChildFile ("players.json").replaceWithText (players, false, false, "\n")
+            || (score.isNotEmpty() && ! dir.getChildFile ("score.json").replaceWithText (score, false, false, "\n")))
+            error = "écriture de mapa/players.json ou mapa/score.json impossible"_u8;
+    }
+    {
+        const juce::ScopedLock sl (lock);
+        auto& t = transfers[mac];
+        t.endMs = nowMs();
+        t.sent = error.isEmpty() ? t.total : done;
+        t.state = error.isEmpty() ? TransferState::Done : TransferState::Failed;
+        t.message = error.isEmpty() ? "carte SD prête ("_u8 + juce::String ((int) list.size()) + " fichiers, lecteurs et partition)"_u8 : error;
+    }
+    nodes.log ("Carte SD de « "_u8 + nameOf (mac) + " » : "_u8 + transfer (mac).message);
 }
 
 void FileSyncService::cancelAll() { cancelFlag = true; }
@@ -301,7 +414,7 @@ bool FileSyncService::isBusy() const
     return std::any_of (transfers.begin(), transfers.end(), active) || std::any_of (otaTransfers.begin(), otaTransfers.end(), active);
 }
 
-void FileSyncService::upload (juce::String mac, juce::String ip, int port, LibraryItem item)
+void FileSyncService::upload (juce::String mac, juce::String ip, int port, std::vector<LibraryItem> list)
 {
     {
         const juce::ScopedLock sl (lock);
@@ -315,25 +428,45 @@ void FileSyncService::upload (juce::String mac, juce::String ip, int port, Libra
         t.state = TransferState::Running;
         t.startMs = nowMs();
     }
-    nodes.log ("Fichiers : vérification de « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " »"_u8);
-    const auto result = FileSyncJob::run (ip, port, item.file, item.name,
-        [this, mac] (const juce::String& phase, juce::int64 sent, juce::int64 total) {
+    int sent = 0, same = 0;
+    juce::String error;
+    juce::int64 base = 0;
+    for (size_t k = 0; k < list.size() && error.isEmpty(); ++k)
+    {
+        const auto& item = list[k];
+        const auto label = item.name + (list.size() > 1 ? " (" + juce::String ((int) k + 1) + "/" + juce::String ((int) list.size()) + ")" : juce::String());
+        {
             const juce::ScopedLock sl (lock);
-            auto& t = transfers[mac];
-            t.sent = sent;
-            t.total = total;
-            t.message = phase;
-            return ! cancelFlag.load();
-        });
+            transfers[mac].name = label;
+        }
+        nodes.detail ("Fichiers : vérification de « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " »"_u8);
+        const auto result = FileSyncJob::run (ip, port, item.file, item.name,
+            [this, mac, base] (const juce::String& phase, juce::int64 s, juce::int64) {
+                const juce::ScopedLock sl (lock);
+                auto& t = transfers[mac];
+                t.sent = base + s;
+                t.message = phase;
+                return ! cancelFlag.load();
+            });
+        base += item.size;
+        if (! result.ok)
+            error = "« "_u8 + item.name + " » : "_u8 + result.error;
+        else if (result.uploaded)
+            ++sent;
+        else
+            ++same;
+    }
     {
         const juce::ScopedLock sl (lock);
         auto& t = transfers[mac];
         t.endMs = nowMs();
-        t.state = result.ok ? TransferState::Done : TransferState::Failed;
-        t.sent = result.ok ? t.total : t.sent;
-        t.message = result.ok ? (result.uploaded ? "envoyé et vérifié"_u8 : "identique, vérifié"_u8) : result.error;
+        t.state = error.isEmpty() ? TransferState::Done : TransferState::Failed;
+        t.sent = error.isEmpty() ? t.total : t.sent;
+        t.message = error.isNotEmpty() ? error
+                  : list.size() == 1 ? (sent ? "envoyé et vérifié"_u8 : "identique, vérifié"_u8)
+                  : juce::String ((int) list.size()) + " fichiers vérifiés, "_u8 + juce::String (sent) + (sent > 1 ? " envoyés" : " envoyé");
     }
-    nodes.log ("Fichiers : « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " » : "_u8 + transfer (mac).message);
+    nodes.log ("Fichiers de « "_u8 + nameOf (mac) + " » : "_u8 + transfer (mac).message);
     fetchListing (mac, ip, port);
 }
 

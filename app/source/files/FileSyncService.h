@@ -3,6 +3,9 @@
 #include <JuceHeader.h>
 
 #include <map>
+#include <functional>
+
+struct NodeInfo;
 
 class NodeManager;
 
@@ -72,10 +75,22 @@ public:
     FileStatus status (const juce::String& mac, const juce::String& assignedFile) const;
     void refreshNow() { notify(); }
 
+    // --- fichiers requis par un oiseau (plan 0.3, E6) : fichier affecté (0.2), lecteurs, montage
+    /** Fichiers du montage pour un oiseau ; fourni par l'app (vide par défaut). */
+    std::function<juce::StringArray (const juce::String& mac)> montageFiles;
+    /** Partition JSON d'un oiseau pour l'export de carte SD ; fourni par l'app. */
+    std::function<juce::String (const juce::String& mac)> scoreJson;
+    juce::StringArray requiredFiles (const NodeInfo& n) const;
+    /** Fichiers requis absents de la SD, ou de taille différente (d'après la dernière liste). Vide si inconnu. */
+    juce::StringArray missingOn (const NodeInfo& n) const;
+
     // --- synchronisation
-    /** Vérifie chaque fichier affecté, envoie si différent. Retourne le nombre de tâches lancées. */
+    /** Vérifie chaque fichier requis, envoie ceux qui diffèrent. Retourne le nombre d'oiseaux visés. */
     int syncAll();
     bool syncNode (const juce::String& mac);
+    /** Écrit sur une carte SD branchée au Mac (racine `root`) les fichiers requis de l'oiseau, ses lecteurs et sa
+     *  partition (dossier mapa/). En tâche de fond ; progression dans transfer (mac). */
+    bool exportCard (const juce::String& mac, const juce::File& root);
     void cancelAll();
     bool isBusy() const;
 
@@ -91,7 +106,8 @@ public:
 private:
     void run() override;
     void fetchListing (const juce::String& mac, const juce::String& ip, int port);
-    void upload (juce::String mac, juce::String ip, int port, LibraryItem item);
+    void upload (juce::String mac, juce::String ip, int port, std::vector<LibraryItem> items);
+    void writeCard (juce::String mac, juce::File root, std::vector<LibraryItem> items, juce::String players, juce::String score);
     void otaUpload (juce::String mac, juce::String ip, juce::File bin);
 
     juce::String nameOf (const juce::String& mac) const;
