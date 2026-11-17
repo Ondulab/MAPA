@@ -17,6 +17,14 @@ Elle comprend ou lie les composants suivants.
 |-----------|---------|---------|------|
 | [ESP-IDF](https://github.com/espressif/esp-idf) et ses composants (FreeRTOS, lwIP, newlib, mbedTLS…) | 5.5.6 | Apache 2.0 (composants sous leurs licences respectives) | système, Wi-Fi, I2S, SD, HTTP |
 
+## Plan 0.3 : lecteurs, montage, séquences
+
+| Composant | Version | Licence | Rôle |
+|-----------|---------|---------|------|
+| [Rubber Band Library](https://breakfastquay.com/rubberband/) | 4.0 | GPL v2 ou ultérieure (compatible GPL v3+) | app : hauteur indépendante de la vitesse, rendue hors ligne (facultatif, liaison statique) |
+| [libsamplerate](https://github.com/libsndfile/libsamplerate) | 0.2.2 | BSD 2 clauses | app : dépendance de Rubber Band |
+| [cJSON](https://github.com/DaveGamble/cJSON) (copie d'ESP-IDF) | ESP-IDF 5.5.6 | MIT | firmware et app : lecture des partitions et des lecteurs (score_json.c), mêmes règles des deux côtés |
+
 ## Traitement du signal
 
 - Filtres et égaliseur : formules du *Audio EQ Cookbook* de Robert Bristow-Johnson.

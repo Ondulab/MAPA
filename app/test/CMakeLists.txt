@@ -23,8 +23,31 @@ juce_generate_juce_header(MapaInteractionProbe)
 target_sources(MapaInteractionProbe PRIVATE interactions.cpp
     ../source/midi/MidiLearn.cpp ../source/nodes/NodeManager.cpp ../source/nodes/DocSync.cpp ../source/project/ProjectStore.cpp
     ../source/cues/CueList.cpp ../source/files/FileSyncService.cpp ../source/files/AudioConvert.cpp ../source/files/FileSyncJob.cpp
-    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c ../../firmware/node/main/score_json.c ${MAPA_CJSON_DIR}/cJSON.c
+    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../source/audio/PitchRender.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c ../../firmware/node/main/score_json.c ${MAPA_CJSON_DIR}/cJSON.c
     ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
 target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol ../../firmware/node/main ${MAPA_CJSON_DIR})
 target_compile_definitions(MapaInteractionProbe PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(MapaInteractionProbe PRIVATE juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_cryptography)
+
+# Rubber Band (GPL, compatible GPL v3+) : hauteur indépendante de la vitesse, rendue hors ligne (plan 0.3, Q5).
+# Facultatif : liaison statique s'il est installé (brew install rubberband), sinon la fonction est désactivée.
+find_path(MAPA_RUBBERBAND_INCLUDE rubberband/RubberBandStretcher.h HINTS /opt/homebrew/include /usr/local/include)
+find_library(MAPA_RUBBERBAND_LIB NAMES librubberband.a HINTS /opt/homebrew/lib /usr/local/lib)
+find_library(MAPA_SAMPLERATE_LIB NAMES libsamplerate.a HINTS /opt/homebrew/lib /usr/local/lib)
+if(MAPA_RUBBERBAND_INCLUDE AND MAPA_RUBBERBAND_LIB AND MAPA_SAMPLERATE_LIB)
+    set(MAPA_RUBBERBAND_FOUND ON)
+    message(STATUS "Rubber Band : ${MAPA_RUBBERBAND_LIB}")
+else()
+    set(MAPA_RUBBERBAND_FOUND OFF)
+    message(STATUS "Rubber Band absent : hauteur indépendante désactivée")
+endif()
+function(mapa_link_rubberband target)
+    if(MAPA_RUBBERBAND_FOUND)
+        target_compile_definitions(${target} PRIVATE MAPA_HAS_RUBBERBAND=1)
+        target_include_directories(${target} PRIVATE ${MAPA_RUBBERBAND_INCLUDE})
+        target_link_libraries(${target} PRIVATE ${MAPA_RUBBERBAND_LIB} ${MAPA_SAMPLERATE_LIB} "-framework Accelerate")
+    else()
+        target_compile_definitions(${target} PRIVATE MAPA_HAS_RUBBERBAND=0)
+    endif()
+endfunction()
+mapa_link_rubberband(MapaInteractionProbe)

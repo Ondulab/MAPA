@@ -3,6 +3,9 @@
 #include "core/Text.h"
 #include "ui/EmptyState.h"
 #include "ui/MapaTheme.h"
+#include "ui/MapaDialog.h"
+#include "audio/PitchRender.h"
+#include "files/AudioConvert.h"
 
 using namespace MapaTheme;
 
@@ -753,6 +756,11 @@ public:
         seqEditor.library = [this] { return ctx.files.library(); };
         seqEditor.onChange = [this] (const juce::var& seqVar) { edit ([seqVar] (PlayerSlot& p) { p.sequence = seqVar; }); };
         addChildComponent (seqEditor);
+        pitchButton.setButtonText ("Hauteur indépendante…"_u8);
+        pitchButton.setTooltip (PitchRender::available() ? "Calcule sur le Mac un fichier au tempo et à la hauteur choisis séparément (Rubber Band), puis le charge dans ce lecteur"_u8
+                                                         : "Indisponible : MAPA compilé sans Rubber Band (brew install rubberband)"_u8);
+        pitchButton.onClick = [this] { askPitch(); };
+        addChildComponent (pitchButton);
         headphones.setButtonText ("Pré-écoute au casque"_u8);
         headphones.setTooltip ("Les boutons ci-dessous jouent ce lecteur sur le Mac (même moteur que l'oiseau), pas sur l'oiseau"_u8);
         headphones.onClick = [this] {
@@ -813,7 +821,7 @@ public:
         kindFile.setToggleState (! seqMode, juce::dontSendNotification);
         kindSeq.setToggleState (seqMode, juce::dontSendNotification);
         autostartButton.setToggleState (p.autostart, juce::dontSendNotification);
-        for (auto* c : std::initializer_list<juce::Component*> { &fileBox, &loopButton, &xfade, &speed, &fadeIn, &fadeOut, &syncedButton })
+        for (auto* c : std::initializer_list<juce::Component*> { &fileBox, &loopButton, &xfade, &speed, &fadeIn, &fadeOut, &syncedButton, &pitchButton })
             c->setVisible (! seqMode);
         for (auto& b : modeButtons) b.setVisible (! seqMode);
         seqEditor.setVisible (seqMode);
@@ -973,7 +981,11 @@ public:
             s->setBounds (r.removeFromTop (kControlH));
             r.removeFromTop (4);
         }
-        pitchArea = r.removeFromTop (16);
+        {
+            auto row = r.removeFromTop (16);
+            pitchButton.setBounds (row.removeFromRight (150).withHeight (20).translated (0, -2));
+            pitchArea = row;
+        }
         for (auto* s : { &fadeIn, &fadeOut, &xfade })
         {
             s->setBounds (r.removeFromTop (kControlH));
@@ -1034,7 +1046,7 @@ private:
     std::vector<juce::Component*> allControls()
     {
         std::vector<juce::Component*> v { &fileBox, &syncedButton, &loopButton, &groupBox, &gain, &speed, &fadeIn, &fadeOut, &xfade, &headphones,
-                                          &kindFile, &kindSeq, &autostartButton };
+                                          &kindFile, &kindSeq, &autostartButton, &pitchButton };
         for (auto& b : modeButtons) v.push_back (&b);
         for (auto& b : transport) v.push_back (&b);
         return v;
@@ -1084,6 +1096,59 @@ private:
             p.file = name;
         });
         reload();
+    }
+
+    void askPitch()
+    {
+        const auto n = node();
+        if (! n.has_value() || slot < 0 || ! PitchRender::available()) return;
+        const auto file = n->players[(size_t) slot].file;
+        if (file.isEmpty()) return;
+        auto& d = MapaDialog::create (this, "Hauteur indépendante de la vitesse"_u8,
+                                      "Le Mac calcule un nouveau fichier (Rubber Band) au tempo et à la hauteur choisis, l'ajoute à la bibliothèque "
+                                      "et le charge dans ce lecteur, joué ensuite à vitesse 1."_u8);
+        d.addTextEditor ("tempo", juce::String (speed.getValue(), 2).replaceCharacter ('.', ','), "Tempo (× 0,25 à 4)"_u8);
+        d.addTextEditor ("semis", "0", "Hauteur en demi-tons (−24 à +24)"_u8);
+        d.addButton ("Calculer", 1, true);
+        d.addButton ("Annuler", 0);
+        d.onResult = [this, file, mac = mac, s = slot] (MapaDialog& dlg, int r) {
+            if (r != 1) return;
+            const double tempo = dlg.textEditorContents ("tempo").replaceCharacter (',', '.').getDoubleValue();
+            const double semis = dlg.textEditorContents ("semis").replaceCharacter (',', '.').replaceCharacter (0x2212, '-').getDoubleValue();
+            renderPitch (mac, s, file, tempo > 0 ? tempo : 1.0, semis);
+        };
+        d.show();
+    }
+
+    void renderPitch (const juce::String& m, int s, const juce::String& file, double tempo, double semis)
+    {
+        juce::File src;
+        for (const auto& item : ctx.files.library())
+            if (item.name == file) src = item.file;
+        if (! src.existsAsFile()) return;
+        const auto dst = AudioConvert::libraryFolder().getChildFile (PitchRender::derivedName (file, tempo, semis));
+        ctx.nodes.log ("Hauteur indépendante : calcul de « "_u8 + dst.getFileName() + " »…"_u8);
+        juce::Component::SafePointer<Editor> safe (this);
+        auto* files = &ctx.files;
+        auto* nodes = &ctx.nodes;
+        juce::Thread::launch ([safe, files, nodes, src, dst, tempo, semis, m, s] {
+            const auto err = PitchRender::render (src, dst, tempo, semis);
+            juce::MessageManager::callAsync ([safe, files, nodes, dst, err, m, s] {
+                if (err.isNotEmpty()) { nodes->log ("Hauteur indépendante : "_u8 + err); return; }
+                for (const auto& e : files->addFiles ({ dst })) nodes->log (e);
+                for (const auto& n : nodes->snapshot())
+                    if (n.mac == m)
+                    {
+                        auto p = n.players[(size_t) s];
+                        p.file = dst.getFileName();
+                        p.speed = 1.0f;
+                        p.in = p.out = p.loopIn = p.loopOut = 0;
+                        nodes->setPlayerSlot (m, s, p);
+                    }
+                nodes->log ("Hauteur indépendante : « "_u8 + dst.getFileName() + " » chargé ; « Synchroniser » l'enverra à l'oiseau"_u8);
+                if (safe != nullptr) safe->reload();
+            });
+        });
     }
 
     void transportClick (int k)
@@ -1142,7 +1207,7 @@ private:
     juce::ComboBox fileBox, groupBox;
     juce::TextButton modeButtons[4];
     juce::ToggleButton syncedButton, loopButton, headphones, autostartButton;
-    juce::TextButton kindFile { "Fichier" }, kindSeq { "Séquence"_u8 };
+    juce::TextButton kindFile { "Fichier" }, kindSeq { "Séquence"_u8 }, pitchButton;
     SequenceEditor seqEditor;
     bool seqMode = false;
     bool previewPaused = false;

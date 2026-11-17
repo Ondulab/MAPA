@@ -14,6 +14,7 @@
 #include "files/AudioConvert.h"
 #include "audio/PreviewEngine.h"
 #include "montage/Montage.h"
+#include "audio/PitchRender.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
 #include <iostream>
@@ -335,6 +336,32 @@ static void testMontage()
     std::cout<<"Montage: per-bird scores, voice peak with preparation, overflow dated, split, undo, session, rekey"<<std::endl;
 }
 
+// Hauteur indépendante : la4 (440 Hz, 1 s) -> tempo 0,5 et +12 demi-tons : 2 s à 880 Hz.
+static void testPitchRender()
+{
+    if(!PitchRender::available()){std::cout<<"Pitch render: Rubber Band absent, skipped"<<std::endl;return;}
+    const auto dir=juce::File::createTempFile("mapa-pitch");dir.createDirectory();
+    const auto src=dir.getChildFile("la.wav"),dst=dir.getChildFile(PitchRender::derivedName("la.wav",0.5,12));
+    {
+        std::unique_ptr<juce::OutputStream> os=std::make_unique<juce::FileOutputStream>(src);
+        juce::WavAudioFormat wavFmt;
+        auto w=wavFmt.createWriterFor(os,juce::AudioFormatWriterOptions{}.withSampleRate(48000).withNumChannels(1).withBitsPerSample(24));
+        juce::AudioBuffer<float> b(1,48000);
+        for(int i=0;i<48000;++i)b.setSample(0,i,0.5f*std::sin(2.0*juce::MathConstants<double>::pi*440.0*i/48000.0));
+        w->writeFromAudioSampleBuffer(b,0,48000);
+    }
+    require(PitchRender::render(src,dst,0.5,12.0).isEmpty(),"pitch render succeeds");
+    require(dst.getFileName()=="la_t0.50_p+12.0.wav","derived file name");
+    juce::AudioFormatManager fm;fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r{fm.createReaderFor(dst)};
+    require(r!=nullptr&&std::llabs(r->lengthInSamples-96000)<=2400,"tempo 0.5 doubles the duration");
+    juce::AudioBuffer<float> b(1,(int)r->lengthInSamples);r->read(&b,0,(int)r->lengthInSamples,0,true,false);
+    int crossings=0;for(int i=24000;i<72000;++i)if(b.getSample(0,i-1)<0&&b.getSample(0,i)>=0)++crossings;
+    require(std::abs(crossings-880)<=12,"pitch one octave up (880 Hz over 1 s)");
+    dir.deleteRecursively();
+    std::cout<<"Pitch render: Rubber Band offline, duration doubled and pitch up one octave"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -344,6 +371,7 @@ int main(int argc,char** argv)
     testPreview();
     testRoles();
     testMontage();
+    testPitchRender();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

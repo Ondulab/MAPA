@@ -87,6 +87,7 @@ target_sources(MapaMaster PRIVATE
     source/ui/PlayersView.cpp
     source/audio/PreviewEngine.cpp
     source/montage/Montage.cpp
+    source/audio/PitchRender.cpp
     source/ui/MontageView.cpp
     ${MAPA_ENGINE_DIR}/voice.c
     ${MAPA_ENGINE_DIR}/playback.c
@@ -152,3 +153,26 @@ target_link_libraries(MapaMaster
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# Rubber Band (GPL, compatible GPL v3+) : hauteur indépendante de la vitesse, rendue hors ligne (plan 0.3, Q5).
+# Facultatif : liaison statique s'il est installé (brew install rubberband), sinon la fonction est désactivée.
+find_path(MAPA_RUBBERBAND_INCLUDE rubberband/RubberBandStretcher.h HINTS /opt/homebrew/include /usr/local/include)
+find_library(MAPA_RUBBERBAND_LIB NAMES librubberband.a HINTS /opt/homebrew/lib /usr/local/lib)
+find_library(MAPA_SAMPLERATE_LIB NAMES libsamplerate.a HINTS /opt/homebrew/lib /usr/local/lib)
+if(MAPA_RUBBERBAND_INCLUDE AND MAPA_RUBBERBAND_LIB AND MAPA_SAMPLERATE_LIB)
+    set(MAPA_RUBBERBAND_FOUND ON)
+    message(STATUS "Rubber Band : ${MAPA_RUBBERBAND_LIB}")
+else()
+    set(MAPA_RUBBERBAND_FOUND OFF)
+    message(STATUS "Rubber Band absent : hauteur indépendante désactivée")
+endif()
+function(mapa_link_rubberband target)
+    if(MAPA_RUBBERBAND_FOUND)
+        target_compile_definitions(${target} PRIVATE MAPA_HAS_RUBBERBAND=1)
+        target_include_directories(${target} PRIVATE ${MAPA_RUBBERBAND_INCLUDE})
+        target_link_libraries(${target} PRIVATE ${MAPA_RUBBERBAND_LIB} ${MAPA_SAMPLERATE_LIB} "-framework Accelerate")
+    else()
+        target_compile_definitions(${target} PRIVATE MAPA_HAS_RUBBERBAND=0)
+    endif()
+endfunction()
+mapa_link_rubberband(MapaMaster)
