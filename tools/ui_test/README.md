@@ -16,8 +16,15 @@ répondent oui (sinon les menus JUCE se ferment dès que l'app n'est pas active)
 curseur de l'utilisateur. Conséquence : avec la sonde, l'app ignore la vraie souris ; la relancer sans l'option pour
 l'usage normal.
 
-Reste une condition : JUCE demande au serveur de fenêtres quelle fenêtre est au-dessus du point visé
-(`isWindowAtPoint`). Une fenêtre recouverte par une autre app ne reçoit rien. D'où l'écran virtuel : `vdisplay`
+**Depuis le 17/11/2026**, la sonde détourne aussi `+[NSWindow windowNumberAtPoint:belowWindowWithWindowNumber:]` : la
+fenêtre sous le point est cherchée parmi les seules fenêtres de l'app (ordre d'empilement). Le pilotage marche donc
+fenêtre recouverte, sans écran virtuel, et même **écran verrouillé** (vérifié). L'écran virtuel reste utile pour
+garder les fenêtres hors de la vue de l'utilisateur. Pour ne pas toucher à la session de l'utilisateur, pointer
+temporairement `currentSession` de `MAPA Session.settings` vers une session de test, puis restaurer (le `HOME`
+du processus n'isole pas : JUCE lit ~/Library par l'API système).
+
+Historique : JUCE demande au serveur de fenêtres quelle fenêtre est au-dessus du point visé
+(`isWindowAtPoint`). Une fenêtre recouverte par une autre app ne recevait rien. D'où l'écran virtuel : `vdisplay`
 crée un écran que personne ne voit (API privée `CGVirtualDisplay`, celle de DeskPad ou BetterDisplay), et les
 fenêtres de l'app y sont déplacées par la commande `winmove`. Les menus et infobulles qui s'ouvrent y restent.
 

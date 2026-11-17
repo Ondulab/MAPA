@@ -8,7 +8,8 @@ using namespace MapaTheme;
 
 namespace
 {
-constexpr int kNameW = 150, kCellW = 128, kCellH = 66, kEditorW = 320;
+constexpr int kNameW = 140, kCellH = 66, kEditorW = 320;
+int kCellW = 120; // ajusté à la largeur disponible (8 colonnes visibles si possible)
 
 juce::String shortMode (int m)
 {
@@ -246,7 +247,7 @@ public:
     {
         formats.registerBasicFormats();
         thumb.addChangeListener (this);
-        addAndMakeVisible (fileBox);
+        addChildComponent (fileBox);
         fileBox.setTextWhenNothingSelected ("Choisir un fichier de la bibliothèque…"_u8);
         fileBox.onChange = [this] { if (! loading) applyFile(); };
         const char* modes[] = { "Bascule", "Relancer", "Maintenu", "Une fois" };
@@ -256,24 +257,24 @@ public:
             modeButtons[m].setRadioGroupId (41);
             modeButtons[m].setClickingTogglesState (true);
             modeButtons[m].onClick = [this, m] { if (! loading && modeButtons[m].getToggleState()) edit ([m] (PlayerSlot& p) { p.mode = m; }); };
-            addAndMakeVisible (modeButtons[m]);
+            addChildComponent (modeButtons[m]);
         }
         syncedButton.setButtonText ("Départ synchronisé entre oiseaux"_u8);
         syncedButton.onClick = [this] { if (! loading) edit ([this] (PlayerSlot& p) { p.synced = syncedButton.getToggleState(); }); };
         loopButton.setButtonText ("Boucle"_u8);
         loopButton.onClick = [this] { if (! loading) edit ([this] (PlayerSlot& p) { p.loop = loopButton.getToggleState(); }); };
-        addAndMakeVisible (syncedButton);
-        addAndMakeVisible (loopButton);
+        addChildComponent (syncedButton);
+        addChildComponent (loopButton);
         groupBox.addItem ("Aucun groupe", 1);
         for (int k = 1; k <= MAPA_PLAYERS; ++k)
             groupBox.addItem ("Groupe exclusif " + juce::String (k), k + 1);
         groupBox.onChange = [this] { if (! loading) edit ([this] (PlayerSlot& p) { p.group = groupBox.getSelectedId() - 1; }); };
-        addAndMakeVisible (groupBox);
+        addChildComponent (groupBox);
 
         setupSlider (gain, "Gain", -60.0, 12.0, 0.1, " dB", [this] { live(); });
         setupSlider (speed, "Vitesse", 0.25, 2.0, 0.01, "", [this] { live(); });
         speed.setSkewFactorFromMidPoint (1.0);
-        setupSlider (fadeIn, "Fondu d'entrée", 0, 10000, 10, " ms", [this] { edit ([this] (PlayerSlot& p) { p.fadeInMs = (int) fadeIn.getValue(); }); });
+        setupSlider (fadeIn, "Fondu d'entrée"_u8, 0, 10000, 10, " ms", [this] { edit ([this] (PlayerSlot& p) { p.fadeInMs = (int) fadeIn.getValue(); }); });
         setupSlider (fadeOut, "Fondu de sortie", 0, 10000, 10, " ms", [this] { edit ([this] (PlayerSlot& p) { p.fadeOutMs = (int) fadeOut.getValue(); }); });
         setupSlider (xfade, "Fondu de boucle", 0, 2000, 5, " ms", [this] { edit ([this] (PlayerSlot& p) { p.xfadeMs = (int) xfade.getValue(); }); });
         for (auto* s : { &fadeIn, &fadeOut })
@@ -286,7 +287,7 @@ public:
             transport[k].setButtonText (juce::String::fromUTF8 (glyphs[k]));
             transport[k].setTooltip (juce::String::fromUTF8 (tips[k]));
             transport[k].onClick = [this, k] { transportClick (k); };
-            addAndMakeVisible (transport[k]);
+            addChildComponent (transport[k]);
         }
     }
 
@@ -305,7 +306,7 @@ public:
         const auto n = node();
         const bool ok = n.has_value() && slot >= 0;
         for (auto* c : allControls())
-            c->setEnabled (ok);
+            c->setVisible (ok);
         fileBox.clear (juce::dontSendNotification);
         if (! ok)
         {
@@ -333,6 +334,8 @@ public:
         fadeIn.setValue (p.fadeInMs, juce::dontSendNotification);
         fadeOut.setValue (p.fadeOutMs, juce::dontSendNotification);
         xfade.setValue (p.xfadeMs, juce::dontSendNotification);
+        for (auto* sl : { &gain, &speed, &fadeIn, &fadeOut, &xfade })
+            sl->updateText();
         loadedFile = juce::File();
         totalFrames = 0;
         if (const auto* item = findItem (lib, p.file); item != nullptr && item->file.existsAsFile())
@@ -360,11 +363,12 @@ public:
                               "Cliquez une case pour la régler, ou glissez-y un fichier audio."_u8);
             return;
         }
+        auto title = titleArea; // copie : paint() ne doit pas modifier la mise en page
         g.setColour (n->colour);
-        g.fillEllipse (titleArea.removeFromLeft (14).withSizeKeepingCentre (9, 9).toFloat());
+        g.fillEllipse (title.removeFromLeft (14).withSizeKeepingCentre (9, 9).toFloat());
         g.setColour (kText);
         g.setFont (juce::FontOptions (kFontSection, juce::Font::bold));
-        g.drawText (n->displayName() + " · lecteur "_u8 + juce::String (slot + 1), titleArea.withTrimmedLeft (4),
+        g.drawText (n->displayName() + " · lecteur "_u8 + juce::String (slot + 1), title.withTrimmedLeft (4),
                     juce::Justification::centredLeft, true);
 
         // forme d'onde, bornes et position
@@ -509,15 +513,19 @@ private:
     {
         s.setSliderStyle (juce::Slider::LinearBar);
         s.setRange (lo, hi, step);
-        s.setTextValueSuffix (suffix);
         s.setTextBoxIsEditable (true);
         s.setTooltip (name);
         s.setName (name);
-        s.textFromValueFunction = [name, suffix, step] (double v) {
-            return name + " : " + juce::String (v, step < 1 ? 2 : 0).replaceCharacter ('.', ',') + suffix;
+        const int decimals = step < 0.05 ? 2 : step < 1 ? 1 : 0;
+        s.textFromValueFunction = [name, suffix, decimals] (double v) {
+            return name + " : " + juce::String (v, decimals).replaceCharacter ('.', ',') + suffix;
+        };
+        s.valueFromTextFunction = [] (const juce::String& t) {
+            return t.fromLastOccurrenceOf (":", false, false).replaceCharacter (',', '.').getDoubleValue();
         };
         s.onValueChange = [this, changed] { if (! loading) changed(); };
-        addAndMakeVisible (s);
+        s.updateText();
+        addChildComponent (s);
     }
 
     template <typename F> void edit (F&& f)
@@ -641,6 +649,8 @@ void PlayersView::resized()
     auto r = getLocalBounds();
     editor->setBounds (r.removeFromRight (kEditorW));
     viewport.setBounds (r.reduced (kPad, 0).withTrimmedTop (kPad));
+    kCellW = juce::jlimit (96, 150, (viewport.getWidth() - kNameW - MAPA_PLAYERS * kGap - kPad - 2) / MAPA_PLAYERS);
+    grid->refresh();
 }
 
 std::pair<juce::String, int> PlayersView::cellAt (juce::Point<int> p) const

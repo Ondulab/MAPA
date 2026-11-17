@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include <typeinfo>
 #include <objc/runtime.h>
+#include <objc/message.h>
 #include "Text.h"
 #include "ui/MapaTheme.h"
 
@@ -62,8 +63,30 @@ private:
         static BOOL yes (id, SEL) { return YES; }
         static void noop (id, SEL) {}
 
+        // +[NSWindow windowNumberAtPoint:belowWindowWithWindowNumber:] : JUCE demande au serveur de fenêtres quelle
+        // fenêtre est sous le pointeur ; en test, on répond d'après les seules fenêtres de l'app (ordre d'empilement).
+        // Plus besoin d'écran virtuel, et le pilotage marche écran verrouillé ou fenêtre recouverte.
+        struct NSRectLike { double x, y, w, h; };
+        static long windowAtPoint (id, SEL, NSPointLike p, long)
+        {
+            auto* send = (void*) objc_msgSend; // arm64 : les structures reviennent directement
+            id app = ((id (*) (id, SEL)) send) ((id) objc_getClass ("NSApplication"), sel_registerName ("sharedApplication"));
+            id windows = ((id (*) (id, SEL)) send) (app, sel_registerName ("orderedWindows"));
+            const auto n = ((unsigned long (*) (id, SEL)) send) (windows, sel_registerName ("count"));
+            for (unsigned long i = 0; i < n; ++i)
+            {
+                id w = ((id (*) (id, SEL, unsigned long)) send) (windows, sel_registerName ("objectAtIndex:"), i);
+                if (! ((BOOL (*) (id, SEL)) send) (w, sel_registerName ("isVisible"))) continue;
+                const auto f = ((NSRectLike (*) (id, SEL)) send) (w, sel_registerName ("frame"));
+                if (p.x >= f.x && p.x < f.x + f.w && p.y >= f.y && p.y < f.y + f.h)
+                    return ((long (*) (id, SEL)) send) (w, sel_registerName ("windowNumber"));
+            }
+            return 0;
+        }
+
         static void install()
         {
+            hook (true,  "NSWindow",      "windowNumberAtPoint:belowWindowWithWindowNumber:", (IMP) windowAtPoint);
             hook (true,  "NSEvent",       "mouseLocation", (IMP) mouseLocation);
             hook (false, "NSApplication", "isActive",      (IMP) yes);
             hook (false, "NSWindow",      "isKeyWindow",   (IMP) yes);
