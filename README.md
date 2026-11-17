@@ -5,7 +5,7 @@ Système de diffusion multi-nœuds spatialisée : une app maître sur Mac (JUCE)
 ## Arborescence
 
 ```
-app/        MAPA Master (JUCE 9.0.1, CMake) : découverte, plan, mixer, MIDI learn, transport
+app/        MAPA Master (JUCE 9.0.1, CMake) : découverte, plan, mixer, lecteurs, montage, spatialisation, MIDI, transport
 firmware/   node/ : firmware ESP-IDF 5.5 du nœud (lecture SD synchronisée, OSC, HTTP, OTA)
 protocol/   constantes + codec OSC en C partagés app/firmware, spécification
 tools/      mapa_cli.py : maître en ligne de commande, simulateur de nœuds, upload
@@ -23,13 +23,27 @@ docs/       documentation HTML
 python3 tools/mapa_cli.py simulate 6   # 6 faux nœuds, pour tester l'app sans carte
 
 ./scripts/flash_node.sh                # firmware : build + flash (230400 bauds) + moniteur série
-./scripts/run_tests.sh                 # tests hôte (OSC, synchro, WAV, configuration SD/USB, flash USB simulé)
+./scripts/run_tests.sh                 # tests hôte (OSC, synchro, WAV, SD/USB, flash USB, effets, voix, moteur, flux)
 bash scripts/run_file_sync_tests.sh    # intégrité SD + client JUCE/HTTP (JUCE et ESP-IDF installés)
 ```
 
-Onglets : **Plan** (double-clic = identifier, molette = gain), **Mixer** (tranches et, dessous, effets de l’oiseau sélectionné ; clic droit = MIDI learn), **Cues** (niveaux + fondu en dB + PLAY/STOP, GO), **Oiseaux** (bibliothèque, fichier affecté et synchronisation par oiseau, diagnostic derrière « Détails techniques », Wi-Fi, firmware par OTA ou USB).
+Onglets : **Plan** (oiseaux et sources spatiales ; double-clic = identifier, molette = gain), **Mixer** (tranches et, dessous, effets de l’oiseau sélectionné ; clic droit = MIDI learn), **Lecteurs** (huit pads par oiseau), **Montage** (timeline par oiseau), **Cues** (niveaux, fondus, PLAY/PAUSE/STOP, lecture depuis un marqueur, GO), **Oiseaux** (bibliothèque, fichiers par oiseau, carte SD, oiseaux prévus, diagnostic derrière « Détails techniques », Wi-Fi, firmware par OTA ou USB).
 
-Raccourcis de l'app : **Espace** play/stop · **Entrée** GO (cue suivante) · **Échap** stop (ou annule un MIDI learn) · **⌘S** enregistre la session (`~/Library/Application Support/MAPA/session.json`, sauvegarde automatique toutes les 5 s).
+Raccourcis de l'app : **Espace** lecture / pause (la position est gardée) · **Début (⇱)** retour au début · **Échap** pause d’urgence en 300 ms (ou annule un MIDI learn) · **⇧Échap** arrêt et retour au début · **Entrée** GO (cue suivante) · **⌘← ⌘→** oiseau précédent / suivant · **⌘S** enregistre la session (`~/Library/Application Support/MAPA/session.json`, sauvegarde automatique toutes les 5 s).
+
+## Version 0.3 : lecteurs, montage, spatialisation, direct
+
+Branche `mapa-0.3`, firmware 0.3.0, protocole v2 (`protocol/PROTOCOL.md`, spécification `docs/SPEC_0.3.md`). Un oiseau en 0.2.x reste piloté en v1 (un fichier, PLAY/STOP).
+
+- **Transport de la pièce** : lecture, **pause qui garde la position**, reprise, déplacement, arrêt. Commande par état et révision, renvoyée jusqu’à accusé (tient 30 % de pertes) ; l’horloge de l’oiseau se fige à la fin du fondu de pause.
+- **Lecteurs (pads)** : 4 voix et 8 lecteurs par oiseau. Fichier, boucle, vitesse, gain, fondus, modes bascule / redéclenchement / maintien / une fois, groupes exclusifs, départ immédiat ou synchronisé, démarrage autonome (installation sans régie). **Séquences** construites par blocs (jouer, attendre, choisir au hasard, répéter, parfois…). **Hauteur indépendante de la vitesse** rendue sur le Mac (Rubber Band, hors ligne).
+- **Montage** : pistes par oiseau, plusieurs clips par piste, déplacement, fondus (linéaire, puissance, S), découpe, annuler / rétablir, points d’arrêt (la pièce s’y met en pause, GO repart). Le montage est compilé en **partition** par oiseau, envoyée avec les lecteurs (`PUT /score`, `/players`), enregistrée sur la SD et rechargée au démarrage. Une modification qui dépasserait les 4 voix d’un oiseau est refusée et datée. **Pré-écoute** au casque avec le moteur de l’oiseau compilé dans l’app ; boucle de répétition.
+- **Rôles** : un oiseau peut être prévu avant d’avoir sa carte (« Prévoir un oiseau »), puis associé ou remplacé (menu de l’oiseau) ; cues et MIDI suivent. « Carte SD… » exporte le contenu d’un oiseau. Le bouton **Prêt à jouer** de l’en-tête liste ce qui manque avant le spectacle ; le **mode Spectacle** verrouille l’édition.
+- **Spatialisation** (clic droit sur le fond du plan → nouvelle source) :
+  - **Rendue** : le Mac calcule un fichier par oiseau (DBAP le long de la trajectoire), placé dans le montage ; la lecture reste locale, le plus sûr.
+  - **Matrice** : le même fichier sur tous les oiseaux, les gains DBAP voyagent en direct (`/mapa/matrix`, 30 Hz).
+  - **Direct** : une entrée audio du Mac est diffusée en flux (IMA-ADPCM, UDP 9100, latence 150 ms), mixée par oiseau selon la position de la source ; clic droit sur la source → **Démarrer le direct**. macOS demande l’accès au micro.
+- **Simulateur et CLI v2** : `simulate N` parle le protocole v2 (voix, partitions, lecteurs, transport, HTTP) ; `transport`, `trig` et `push` pilotent un oiseau sans l’app.
 
 ## Mettre une carte en route
 
