@@ -37,6 +37,11 @@ MainComponent::MainComponent()
     files.montageFiles = [this] (const juce::String& mac) { return montage.filesFor (mac); };
     files.scoreJson = [this] (const juce::String& mac) { return montage.compiledFor (mac).json; };
     montage.addChangeListener (this);
+    cues.markers = [this] {
+        std::vector<std::pair<juce::String, juce::int64>> v;
+        for (const auto& m : montage.state().markers) v.emplace_back (m.name, m.us);
+        return v;
+    };
 
     ctx.onEffectsRequest = [this] (const juce::String& mac) {
         ctx.selectedMac = mac;

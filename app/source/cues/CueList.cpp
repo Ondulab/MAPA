@@ -34,13 +34,32 @@ void CueList::fire (int index)
     const double fadeMs = c.fadeSec * 1000.0;
     for (auto& [mac, db] : c.levels)
         nodes.fadeTo (mac, db, fadeMs);
-    if (c.transport == Cue::Transport::Play)
-        nodes.playAll (MAPA_DEFAULT_START_DELAY_MS);
-    else if (c.transport == Cue::Transport::Stop)
-        nodes.stopAll ((int) juce::jmax (50.0, fadeMs));
+    juce::String action;
+    switch (c.transport)
+    {
+        case Cue::Transport::Play: nodes.transportPlay (nodes.suggestedStartDelayMs()); action = ", lecture"; break;
+        case Cue::Transport::Stop: nodes.stopAll ((int) juce::jmax (50.0, fadeMs), true); action = juce::String::fromUTF8 (", arrêt"); break;
+        case Cue::Transport::Pause: nodes.transportPause (10); action = ", pause"; break;
+        case Cue::Transport::PlayFrom:
+        {
+            bool found = false;
+            if (markers)
+                for (const auto& [name, us] : markers())
+                    if (name == c.marker)
+                    {
+                        nodes.transportSeek (us, nodes.suggestedStartDelayMs());
+                        nodes.transportPlay (nodes.suggestedStartDelayMs());
+                        found = true;
+                        break;
+                    }
+            action = found ? juce::String::fromUTF8 (", lecture depuis « ") + c.marker + juce::String::fromUTF8 (" »")
+                           : juce::String::fromUTF8 (", marqueur « ") + c.marker + juce::String::fromUTF8 (" » introuvable");
+            break;
+        }
+        default: break;
+    }
     current = index;
-    nodes.log ("GO : cue "_u8 + juce::String (index + 1) + " « "_u8 + c.name + " », fondu "_u8 + juce::String (c.fadeSec, 1)
-               + " s" + (c.transport == Cue::Transport::Play ? ", PLAY" : c.transport == Cue::Transport::Stop ? ", STOP" : ""));
+    nodes.log ("GO : cue "_u8 + juce::String (index + 1) + " « "_u8 + c.name + " », fondu "_u8 + juce::String (c.fadeSec, 1) + " s" + action);
 }
 
 int CueList::addFromCurrentState (int afterIndex)
@@ -106,9 +125,9 @@ void CueList::setFade (int i, double sec)
     if (i >= 0 && i < (int) list.size()) { list[(size_t) i].fadeSec = juce::jlimit (0.0, 600.0, sec); changed(); }
 }
 
-void CueList::setTransport (int i, Cue::Transport t)
+void CueList::setTransport (int i, Cue::Transport t, const juce::String& marker)
 {
-    if (i >= 0 && i < (int) list.size()) { list[(size_t) i].transport = t; changed(); }
+    if (i >= 0 && i < (int) list.size()) { list[(size_t) i].transport = t; list[(size_t) i].marker = marker; changed(); }
 }
 
 juce::String CueList::levelsSummary (int index) const
@@ -138,6 +157,7 @@ juce::var CueList::toVar() const
         o->setProperty ("notes", c.notes);
         o->setProperty ("fade", c.fadeSec);
         o->setProperty ("transport", (int) c.transport);
+        o->setProperty ("marker", c.marker);
         auto* lv = new juce::DynamicObject();
         for (auto& [mac, db] : c.levels)
             lv->setProperty (mac, db);
@@ -158,7 +178,8 @@ void CueList::fromVar (const juce::var& v)
             c.name = e.getProperty ("name", "").toString();
             c.notes = e.getProperty ("notes", "").toString();
             c.fadeSec = (double) e.getProperty ("fade", 3.0);
-            c.transport = (Cue::Transport) juce::jlimit (0, 2, (int) e.getProperty ("transport", 0));
+            c.transport = (Cue::Transport) juce::jlimit (0, 4, (int) e.getProperty ("transport", 0));
+            c.marker = e.getProperty ("marker", "").toString();
             if (auto* lv = e.getProperty ("levels", {}).getDynamicObject())
                 for (auto& p : lv->getProperties())
                     c.levels[p.name.toString()] = (float) p.value;

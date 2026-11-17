@@ -206,14 +206,39 @@ juce::Component* CuesView::refreshComponentForCell (int row, int col, bool, juce
             delete existing;
             combo = new juce::ComboBox();
             combo->addItem ("-", 1);
-            combo->addItem ("PLAY", 2);
-            combo->addItem ("STOP", 3);
+            combo->addItem ("LECTURE", 2);
+            combo->addItem ("ARRÊT"_u8, 3);
+            combo->addItem ("PAUSE", 4);
             combo->setColour (juce::ComboBox::backgroundColourId, kSurface);
             combo->setColour (juce::ComboBox::outlineColourId, kBorder);
             combo->setColour (juce::ComboBox::arrowColourId, kHandle);
         }
-        combo->setSelectedId ((int) cue.transport + 1, juce::dontSendNotification);
-        combo->onChange = [this, row, combo] { ctx.cues.setTransport (row, (Cue::Transport) (combo->getSelectedId() - 1)); };
+        // lecture depuis un marqueur du montage : un article par marqueur (ids 100+)
+        const auto marks = ctx.cues.markers ? ctx.cues.markers() : std::vector<std::pair<juce::String, juce::int64>> {};
+        combo->clear (juce::dontSendNotification);
+        combo->addItem ("-", 1);
+        combo->addItem ("LECTURE", 2);
+        combo->addItem ("ARRÊT"_u8, 3);
+        combo->addItem ("PAUSE", 4);
+        int selected = cue.transport == Cue::Transport::PlayFrom ? 0 : (int) cue.transport + 1;
+        for (int k = 0; k < (int) marks.size(); ++k)
+        {
+            combo->addItem ("DEPUIS « "_u8 + marks[(size_t) k].first + " »"_u8, 100 + k);
+            if (cue.transport == Cue::Transport::PlayFrom && marks[(size_t) k].first == cue.marker) selected = 100 + k;
+        }
+        if (cue.transport == Cue::Transport::PlayFrom && selected == 0)
+        {
+            combo->addItem ("DEPUIS « "_u8 + cue.marker + " » (absent)"_u8, 99);
+            selected = 99;
+        }
+        combo->setSelectedId (selected, juce::dontSendNotification);
+        combo->onChange = [this, row, combo, marks] {
+            const int id = combo->getSelectedId();
+            if (id >= 100 && id - 100 < (int) marks.size())
+                ctx.cues.setTransport (row, Cue::Transport::PlayFrom, marks[(size_t) (id - 100)].first);
+            else if (id >= 1 && id <= 4)
+                ctx.cues.setTransport (row, (Cue::Transport) (id - 1));
+        };
         return combo;
     }
 

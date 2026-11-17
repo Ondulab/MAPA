@@ -14,12 +14,14 @@ class NodeManager;
  */
 struct Cue
 {
-    enum class Transport { None = 0, Play, Stop };
+    // Pause et PlayFrom (lecture depuis le marqueur `marker` du montage) : plan 0.3 (C7), ajoutés en fin.
+    enum class Transport { None = 0, Play, Stop, Pause, PlayFrom };
 
     juce::String name;
     juce::String notes;
     double fadeSec = 3.0;
     Transport transport = Transport::None;
+    juce::String marker; // PlayFrom : nom du marqueur
     std::map<juce::String, float> levels; // mac -> dB (-60 = silence) ; nœuds absents : inchangés
 };
 
@@ -45,7 +47,9 @@ public:
     void setName (int index, const juce::String& s);
     void setNotes (int index, const juce::String& s);
     void setFade (int index, double seconds);
-    void setTransport (int index, Cue::Transport t);
+    void setTransport (int index, Cue::Transport t, const juce::String& marker = {});
+    /** Marqueurs du montage (nom, position en us), fournis par l'app. */
+    std::function<std::vector<std::pair<juce::String, juce::int64>>()> markers;
 
     juce::String levelsSummary (int index) const;
     /** Un oiseau change de clé (rôle associé à une carte) : ses niveaux suivent. */
