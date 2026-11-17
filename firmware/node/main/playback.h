@@ -64,6 +64,7 @@ typedef struct {
     float speed, gain;  /* gain linéaire                                         */
     uint32_t fade_in_ms, fade_out_ms;
     uint8_t curve_in, curve_out; /* voice_curve_t */
+    int8_t matrix;      /* voie de la matrice de gains (spatialisation en direct), -1 = aucune */
 } pb_clip_t;
 
 typedef struct {
@@ -154,7 +155,8 @@ typedef struct {
 } pb_lock_t;
 
 /* ---- Commandes ------------------------------------------------------------ */
-typedef enum { PB_CMD_TRANSPORT = 0, PB_CMD_TRIG, PB_CMD_SET, PB_CMD_V1_PLAY } pb_cmd_kind_t;
+typedef enum { PB_CMD_TRANSPORT = 0, PB_CMD_TRIG, PB_CMD_SET, PB_CMD_V1_PLAY, PB_CMD_MATRIX } pb_cmd_kind_t;
+#define PB_MATRIX 4 /* voies de la matrice de gains */
 
 typedef struct {
     pb_cmd_kind_t kind;
@@ -174,6 +176,8 @@ typedef struct {
     /* v1 */
     char file[PB_NAME];
     bool loop;
+    /* matrice */
+    float matrix[PB_MATRIX];
 } pb_cmd_t;
 
 /* ---- État publié ---------------------------------------------------------- */
@@ -227,6 +231,7 @@ typedef struct {
     float gain, speed;
     uint32_t fade_in, fade_out;
     uint8_t curve_in, curve_out;
+    int8_t matrix;         /* voie de matrice du clip, -1 = aucune */
     bool paused_by_transport;
 } pb_voice_t;
 
@@ -271,6 +276,7 @@ typedef struct {
     double ratio, err_f, integ;
     int hold;
     int32_t transport_rev, trig_rev;
+    float matrix[PB_MATRIX];        /* gains de la matrice (1 = neutre) */
     /* statistiques */
     uint32_t refused, late_starts, sync_jumps, load_errors, underruns;
     int32_t last_err;

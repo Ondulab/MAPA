@@ -27,6 +27,7 @@ static void test_score(void)
     assert(fabsf(c->gain - 0.5f) < 1e-3f && c->fade_in_ms == 4000 && c->fade_out_ms == 6000);
     assert(c->curve_in == VOICE_CURVE_S && c->curve_out == VOICE_CURVE_POWER);
     assert(score.clips[1].loop && score.clips[1].speed == 1.0f && score.clips[1].gain == 1.0f);
+    assert(score.clips[0].matrix == -1 && score.clips[1].matrix == -1); /* hors matrice par défaut */
     assert(score.n_holds == 2 && score.holds_us[0] == 80000000 && score.holds_us[1] == 90000000); /* triés */
 
     /* refus : tout ou rien */

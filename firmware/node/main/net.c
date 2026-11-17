@@ -282,6 +282,20 @@ static void handle(const uint8_t *data, int len, const struct sockaddr_in *src, 
             audio_post(&c);
         return;
     }
+    if (strcmp(a, MAPA_OSC_MATRIX) == 0 && m.argc >= 1 + MAPA_MATRIX) {
+        /* matrice de gains : i:seq f:g0..g3 ; un paquet plus ancien que le dernier est écarté
+         * (sauf grand recul : nouveau maître) ; le dernier gain reçu reste en place si le réseau décroche */
+        static int32_t last_seq;
+        const int32_t seq = mapa_osc_get_i32(&m, 0, 0);
+        if (seq > last_seq || seq < last_seq - 1000) {
+            last_seq = seq;
+            pb_cmd_t c = {.kind = PB_CMD_MATRIX};
+            for (int k = 0; k < MAPA_MATRIX; ++k)
+                c.matrix[k] = mapa_osc_get_f32(&m, 1 + k, 1.0f);
+            audio_post(&c);
+        }
+        return;
+    }
     if (strcmp(a, MAPA_OSC_PLAY) == 0) {
         const char *file = mapa_osc_get_str(&m, 1, "");
         int64_t t_start = mapa_osc_get_i64(&m, 2, 0);

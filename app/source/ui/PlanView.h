@@ -7,6 +7,9 @@
 /**
  * Plan de la salle (mètres) : nœuds déplaçables, halo de niveau, sélection.
  * Glisser : déplacer · double-clic : identifier · molette : gain · clic droit : menu commun (NodeMenu).
+ * Sources spatiales (plan 0.3, lot 5) : carrés colorés selon la voie (lime rendu, cyan matrice, ambre direct),
+ * trajectoire en pointillés, position suivie pendant la lecture ; glisser = déplacer (en direct pour la
+ * matrice), clic droit = réglages, tracer la trajectoire, rendre ou placer dans le montage.
  */
 class PlanView : public juce::Component, private juce::Timer
 {
@@ -28,6 +31,16 @@ private:
     juce::String nodeAt (juce::Point<float> p) const;
     void showNodeMenu (const juce::String& mac);
     void showRoomMenu();
+
+    // sources spatiales
+    struct SourceSnap { uint32_t id; juce::String name; int mode; juce::Point<float> at; std::vector<juce::Point<float>> path; };
+    std::vector<SourceSnap> sourceSnapshot() const;
+    uint32_t sourceAt (juce::Point<float> p) const;
+    void showSourceMenu (uint32_t id);
+    void editSource (uint32_t id);
+    uint32_t dragSource = 0, drawingSource = 0;
+    juce::Point<float> sourceDragOffset, sourceDragStartRoom;
+    std::vector<juce::Point<float>> drawPoints; // trajectoire en cours de tracé (mètres)
 
     AppContext& ctx;
     std::vector<NodeInfo> snap;

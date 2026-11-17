@@ -91,8 +91,11 @@ extern "C" {
 #define MAPA_OSC_VOICE_TRIG "/mapa/voice/trig"
 /* [v2] /mapa/voice/set  i:player f:gain_linear f:speed i:ramp_ms  (speed 0 = inchangée) */
 #define MAPA_OSC_VOICE_SET  "/mapa/voice/set"
-/* /mapa/matrix  f:g0 ... f:gK                                   (mode 2)    */
+/* [v2] /mapa/matrix  i:seq f:g0 f:g1 f:g2 f:g3  (spatialisation en direct, ~30 Hz)
+ *   Gains des 4 voies de matrice ; un clip de partition porte « matrix »: 0..3.
+ *   seq croissant (paquet plus ancien écarté) ; le dernier gain reste si le réseau décroche. */
 #define MAPA_OSC_MATRIX     "/mapa/matrix"
+#define MAPA_MATRIX 4
 
 /* ---- Node state (hello i:state) --------------------------------------- */
 typedef enum {

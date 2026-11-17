@@ -88,6 +88,8 @@ target_sources(MapaMaster PRIVATE
     source/audio/PreviewEngine.cpp
     source/montage/Montage.cpp
     source/audio/PitchRender.cpp
+    source/spatial/Spatial.cpp
+    source/spatial/SpatialRender.cpp
     source/ui/MontageView.cpp
     ${MAPA_ENGINE_DIR}/voice.c
     ${MAPA_ENGINE_DIR}/playback.c

@@ -6,6 +6,7 @@
 #include "nodes/NodeManager.h"
 #include "nodes/FxSettings.h"
 #include "montage/Montage.h"
+#include "spatial/Spatial.h"
 
 namespace ProjectStore
 {
@@ -24,7 +25,7 @@ juce::File defaultFile()
 }
 
 bool save (const juce::File& f, NodeManager& nodes, const MidiLearn& midi, const RoomSettings& room,
-          const FileSyncService& files, const CueList& cues, const Montage* montage)
+          const FileSyncService& files, const CueList& cues, const Montage* montage, const SpatialScene* spatial)
 {
     auto* root = new juce::DynamicObject();
     root->setProperty ("format", "mapa-session");
@@ -65,6 +66,8 @@ bool save (const juce::File& f, NodeManager& nodes, const MidiLearn& midi, const
     root->setProperty ("cues", cues.toVar());
     if (montage != nullptr)
         root->setProperty ("montage", montage->toVar());
+    if (spatial != nullptr)
+        root->setProperty ("spatial", spatial->toVar());
 
     if (f.getParentDirectory().createDirectory().failed()) return false;
     juce::TemporaryFile temp (f);
@@ -72,7 +75,7 @@ bool save (const juce::File& f, NodeManager& nodes, const MidiLearn& midi, const
 }
 
 bool load (const juce::File& f, NodeManager& nodes, MidiLearn& midi, RoomSettings& room, FileSyncService& files,
-           CueList& cues, Montage* montage)
+           CueList& cues, Montage* montage, SpatialScene* spatial)
 {
     if (! f.existsAsFile() || files.isBusy())
         return false;
@@ -128,6 +131,8 @@ bool load (const juce::File& f, NodeManager& nodes, MidiLearn& midi, RoomSetting
     cues.fromVar (v.getProperty ("cues", {}));
     if (montage != nullptr)
         montage->fromVar (v.getProperty ("montage", {}));
+    if (spatial != nullptr)
+        spatial->fromVar (v.getProperty ("spatial", {}));
     nodes.consumeDirty();
     return true;
 }

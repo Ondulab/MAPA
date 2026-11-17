@@ -168,6 +168,14 @@ void PreviewEngine::setScore (const juce::String& mac, const std::vector<pb_clip
     pb_score_submit (&b->pb, s);
 }
 
+void PreviewEngine::setMatrix (const juce::String& mac, const float gains[PB_MATRIX])
+{
+    pb_cmd_t c {};
+    c.kind = PB_CMD_MATRIX;
+    for (int k = 0; k < PB_MATRIX; ++k) c.matrix[k] = gains[k];
+    if (auto* b = bird (mac, false)) pb_post (&b->pb, &c);
+}
+
 void PreviewEngine::forget (const juce::String& mac)
 {
     const juce::ScopedLock sl (birdsLock);

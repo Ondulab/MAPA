@@ -145,6 +145,7 @@ static void add_clip(pb_score_t *s, uint32_t id, const char *file, int64_t at_us
     c->len = len;
     c->speed = 1.0f;
     c->gain = 1.0f;
+    c->matrix = -1;
 }
 
 static int first_nonzero(const float *x, int n)
@@ -607,6 +608,30 @@ static void test_sequence_maybe_and_pause(void)
     assert(status().player_state[2] == PB_PLAYER_STOPPED); /* fin du programme */
 }
 
+static void test_matrix(void)
+{
+    bench();
+    pb_score_t *s = pb_score_acquire(&pb);
+    s->voices_reserved = 2;
+    add_clip(s, 1, "const.wav", 0, 0, 0);
+    s->clips[0].matrix = 1;                 /* voie 1 de la matrice */
+    add_clip(s, 2, "const.wav", 0, 0, 0);   /* hors matrice */
+    pb_score_submit(&pb, s);
+    transport(PB_PLAY, t_now, 0);
+    memset(out_buf, 0, sizeof out_buf);
+    run(4800, out_buf);
+    assert(fabsf(out_buf[4000] * 32768.0f - 2000.0f) < 0.5f); /* deux clips à 1000 */
+    pb_cmd_t m = {.kind = PB_CMD_MATRIX, .matrix = {1.0f, 0.25f, 1.0f, 1.0f}};
+    pb_post(&pb, &m);
+    memset(out_buf, 0, sizeof out_buf);
+    run(4800, out_buf);
+    assert(fabsf(out_buf[4000] * 32768.0f - 1250.0f) < 0.5f); /* voie 1 à 0,25 en 25 ms, l'autre clip intact */
+    pb_cmd_t bad = {.kind = PB_CMD_MATRIX, .matrix = {1.0f, -3.0f, 1.0f, 1.0f}}; /* valeur hors bornes : ignorée */
+    pb_post(&pb, &bad);
+    run(4800, out_buf);
+    assert(fabsf(out_buf[4000] * 32768.0f - 1250.0f) < 0.5f);
+}
+
 int main(void)
 {
     test_score_start_exact();
@@ -624,8 +649,9 @@ int main(void)
     test_sequence_repeat_wait();
     test_sequence_choose_seed();
     test_sequence_maybe_and_pause();
+    test_matrix();
     printf("Moteur multi-voix : départ exact, pause/reprise, point d'arrêt, déplacement, rattrapage, arrêt, "
            "modes de lecteurs, groupes, réserve, départ synchronisé, fréquence, remplacement à chaud, "
-           "asservissement, compatibilité v1, séquences (répétition, attente, hasard à graine, sans répétition, ordre, parfois, pause) OK\n");
+           "asservissement, compatibilité v1, séquences (répétition, attente, hasard à graine, sans répétition, ordre, parfois, pause), matrice de gains OK\n");
     return 0;
 }

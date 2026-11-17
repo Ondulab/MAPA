@@ -24,9 +24,9 @@ MainComponent::MainComponent()
     juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
 
     currentSession = juce::File(sessionPrefs().getValue("currentSession",ProjectStore::defaultFile().getFullPathName()));
-    if (!ProjectStore::load(currentSession,nodes,midi,room,files,cues,&montage)) {
+    if (!ProjectStore::load(currentSession,nodes,midi,room,files,cues,&montage,&spatial)) {
         currentSession=ProjectStore::defaultFile();
-        ProjectStore::load(currentSession,nodes,midi,room,files,cues,&montage);
+        ProjectStore::load(currentSession,nodes,midi,room,files,cues,&montage,&spatial);
     }
     nodes.start (MAPA_PORT_MASTER_CTRL);
     montage.roleName = [this] (const juce::String& role) {
@@ -37,6 +37,11 @@ MainComponent::MainComponent()
     files.montageFiles = [this] (const juce::String& mac) { return montage.filesFor (mac); };
     files.scoreJson = [this] (const juce::String& mac) { return montage.compiledFor (mac).json; };
     montage.addChangeListener (this);
+    spatial.addChangeListener (this);
+    ctx.montage = &montage;
+    ctx.spatial = &spatial;
+    matrixTimer.tick = [this] { followMatrix(); };
+    matrixTimer.startTimerHz (30);
     cues.markers = [this] {
         std::vector<std::pair<juce::String, juce::int64>> v;
         for (const auto& m : montage.state().markers) v.emplace_back (m.name, m.us);
@@ -141,7 +146,7 @@ void MainComponent::restoreEffectsPanelState()
 bool MainComponent::saveSession()
 {
     storeEffectsPanelState();
-    if (!ProjectStore::save(currentSession,nodes,midi,room,files,cues,&montage)) {
+    if (!ProjectStore::save(currentSession,nodes,midi,room,files,cues,&montage,&spatial)) {
         nodes.log("Erreur : impossible d’enregistrer la session"_u8); nodes.detail("Session : "_u8+currentSession.getFullPathName());
         nodes.markDirty(); saveFailed = true; return false;
     }
@@ -392,9 +397,9 @@ void MainComponent::chooseSession(bool saveAs,bool createNew)
             if(file==safe->currentSession){safe->showInfo("Nouvelle session","Choisir un autre fichier pour conserver la session actuelle.");return;}
             juce::TemporaryFile tmp(file);
             ok=tmp.getFile().replaceWithText(R"({"format":"mapa-session","version":1,"nodes":[],"midi":[],"library":[],"cues":[],"masterDb":0,"roomW":20,"roomH":14})")&&tmp.overwriteTargetFileWithTemporary();
-            if(ok)ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage);
-        } else if(saveAs)ok=ProjectStore::save(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage);
-        else ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage);
+            if(ok)ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage,&safe->spatial);
+        } else if(saveAs)ok=ProjectStore::save(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage,&safe->spatial);
+        else ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage,&safe->spatial);
         if(!ok){safe->showInfo("Session","Impossible de lire ou d’écrire cette session. La session actuelle reste ouverte."_u8);return;}
         safe->currentSession=file;sessionPrefs().setValue("currentSession",file.getFullPathName());safe->header.setSessionName(file.getFileNameWithoutExtension());
         if(!saveAs||createNew){safe->ctx.selectedMac={};safe->restoreEffectsPanelState();}
@@ -539,9 +544,44 @@ void MainComponent::requestQuit (std::function<void()> quit)
                          [quit] (bool ok) { if (ok && quit) quit(); });
 }
 
-void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (source == &spatial) { nodes.markDirty(); return; } // sources spatiales : session à enregistrer
     previewScoresDirty = true; // montage modifié : partitions de la pré-écoute à refaire
+}
+
+void MainComponent::followMatrix()
+{
+    std::vector<const SpatialSource*> matrix;
+    for (const auto& s : spatial.sources)
+        if (s.mode == SpatialSource::Matrix) matrix.push_back (&s);
+    if (matrix.empty()) return;
+    const auto birds = nodes.snapshot();
+    std::vector<juce::Point<float>> speakers;
+    for (const auto& n : birds) speakers.push_back ({ n.x, n.y });
+    const auto t = nodes.piecePositionUs();
+    const bool moving = nodes.transport().state != NodeManager::Transport::Stop;
+    std::vector<std::array<float, MAPA_MATRIX>> gains (birds.size());
+    for (auto& g : gains) g.fill (1.0f);
+    for (const auto* s : matrix)
+    {
+        const auto g = Dbap::gains (s->positionAt (moving ? t - s->startUs : 0), speakers, s->rolloffDb, s->blurM);
+        const float master = juce::Decibels::decibelsToGain (s->gainDb, -80.0f);
+        for (size_t i = 0; i < birds.size(); ++i) gains[i][(size_t) s->matrixChannel] = g[i] * master;
+    }
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    for (size_t i = 0; i < birds.size(); ++i)
+    {
+        const auto& mac = birds[i].mac;
+        auto& last = lastMatrix[mac];
+        float diff = 0;
+        for (int k = 0; k < MAPA_MATRIX; ++k) diff = juce::jmax (diff, std::abs (last[(size_t) k] - gains[i][(size_t) k]));
+        if (diff < 0.005f && now - lastMatrixMs[mac] < 1000.0) continue; // rien de neuf : rafraîchi chaque seconde
+        last = gains[i];
+        lastMatrixMs[mac] = now;
+        nodes.sendMatrix (mac, gains[i]);
+        if (ctx.previewMode > 0) preview.setMatrix (mac, gains[i].data());
+    }
 }
 
 void MainComponent::followPreview()

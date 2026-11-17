@@ -954,6 +954,17 @@ void NodeManager::setPlayerSlot (const juce::String& mac, int slot, const Player
     }
 }
 
+void NodeManager::sendMatrix (const juce::String& mac, const std::array<float, MAPA_MATRIX>& gains)
+{
+    const juce::ScopedLock sl (lock);
+    auto* n = findLocked (mac);
+    if (n == nullptr || ! n->isV2() || n->ip.isEmpty()) return;
+    juce::uint8 out[96];
+    const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_MATRIX, "iffff", ++matrixSeq, (double) gains[0], (double) gains[1],
+                                  (double) gains[2], (double) gains[3]);
+    if (k > 0) sendToNode (*n, out, k);
+}
+
 void NodeManager::setPlayerLive (const juce::String& mac, int slot, float gainDb, float speed)
 {
     if (slot < 0 || slot >= MAPA_PLAYERS)

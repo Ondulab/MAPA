@@ -33,6 +33,7 @@
 _Static_assert(PB_VOICES == MAPA_VOICES, "voix : playback.h et mapa_protocol.h");
 _Static_assert(PB_PLAYERS == MAPA_PLAYERS, "lecteurs : playback.h et mapa_protocol.h");
 _Static_assert(PB_RATE == 48000, "sortie fixe à 48 kHz");
+_Static_assert(PB_MATRIX == MAPA_MATRIX, "matrice : playback.h et mapa_protocol.h");
 
 static const char *TAG = "audio";
 static portMUX_TYPE s_fx_mux = portMUX_INITIALIZER_UNLOCKED;

@@ -15,6 +15,7 @@
 #include "audio/PreviewEngine.h"
 #include "montage/Montage.h"
 #include "audio/PitchRender.h"
+#include "spatial/SpatialRender.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
 #include <iostream>
@@ -236,7 +237,7 @@ static void testPreview()
     require(std::abs(out[2*1000]-0.125f)<2e-3f&&std::abs(out[2*1000+1]-0.125f)<2e-3f,"pad heard at its gain (mono on both channels)");
     // partition : un clip à 0,1 s, lecture depuis le début
     pe.trigger("bird",0,MAPA_ACT_STOP);pe.renderForTest(out.data(),2400);
-    pb_clip_t clip{};clip.id=1;std::snprintf(clip.file,PB_NAME,"const.wav");clip.at_us=100000;clip.len=9600;clip.speed=1;clip.gain=1;
+    pb_clip_t clip{};clip.id=1;std::snprintf(clip.file,PB_NAME,"const.wav");clip.at_us=100000;clip.len=9600;clip.speed=1;clip.gain=1;clip.matrix=-1;
     pe.setScore("bird",{clip},{},1);
     pe.renderForTest(out.data(),240);
     pe.transport(MAPA_TRANSPORT_PLAY,0);
@@ -362,6 +363,46 @@ static void testPitchRender()
     std::cout<<"Pitch render: Rubber Band offline, duration doubled and pitch up one octave"<<std::endl;
 }
 
+// DBAP et rendu par oiseau (voie A) : une source traverse de A vers B.
+static void testSpatial()
+{
+    const std::vector<juce::Point<float>> two{{0,0},{10,0}};
+    auto g=Dbap::gains({5,0},two,6.0f,0.5f);
+    require(std::abs(g[0]-g[1])<1e-6f&&std::abs(g[0]*g[0]+g[1]*g[1]-1.0f)<1e-5f,"DBAP: midway is symmetric, power normalised");
+    g=Dbap::gains({1,0},two,6.0f,0.5f);
+    require(g[0]>g[1]*3&&std::abs(g[0]*g[0]+g[1]*g[1]-1.0f)<1e-5f,"DBAP: the nearest bird dominates");
+    const std::vector<juce::Point<float>> four{{0,0},{10,0},{0,10},{10,10}};
+    float sum=0;for(float x:Dbap::gains({3,7},four,6.0f,0.5f))sum+=x*x;
+    require(std::abs(sum-1.0f)<1e-5f,"DBAP: power normalised with four birds");
+    SpatialSource s;s.name="voix";s.path={{0,0,0},{1000000,10,0}};
+    require(s.positionAt(500000).x==5.0f&&s.positionAt(2000000).x==10.0f,"trajectory interpolation and hold");
+    SpatialScene scene;scene.add("a",SpatialSource::Matrix).path={{0,1,2}};
+    SpatialScene copy;copy.fromVar(juce::JSON::parse(juce::JSON::toString(scene.toVar())));
+    require(copy.sources.size()==1&&copy.sources[0].mode==SpatialSource::Matrix&&copy.sources[0].path.size()==1,"scene survives the session");
+    // rendu : constante 0,5 pendant 1 s, de A (0,0) vers B (10,0)
+    const auto dir=juce::File::createTempFile("mapa-spat");dir.createDirectory();
+    const auto src=dir.getChildFile("voix.wav");
+    {
+        std::unique_ptr<juce::OutputStream> os=std::make_unique<juce::FileOutputStream>(src);
+        juce::WavAudioFormat wavFmt;
+        auto w=wavFmt.createWriterFor(os,juce::AudioFormatWriterOptions{}.withSampleRate(48000).withNumChannels(2).withBitsPerSample(24));
+        juce::AudioBuffer<float> b(2,48000);for(int c=0;c<2;++c)for(int i=0;i<48000;++i)b.setSample(c,i,0.5f);
+        w->writeFromAudioSampleBuffer(b,0,48000);
+    }
+    const auto res=SpatialRender::render(s,src,{{"aa","Merle",{0,0}},{"bb","Pinson",{10,0}}},dir.getChildFile("rendu"));
+    require(res.error.isEmpty()&&res.files.size()==2&&res.frames==48000,"render one file per bird");
+    juce::AudioFormatManager fm;fm.registerBasicFormats();
+    auto read=[&](const juce::File& f){std::unique_ptr<juce::AudioFormatReader> r{fm.createReaderFor(f)};juce::AudioBuffer<float> b(1,48000);r->read(&b,0,48000,0,true,false);return b;};
+    const auto a=read(res.files[0].second),b=read(res.files[1].second);
+    require(a.getSample(0,100)>0.4f&&b.getSample(0,100)<0.15f,"start: on A");
+    require(a.getSample(0,47900)<0.15f&&b.getSample(0,47900)>0.4f,"end: on B");
+    for(int i:{100,12000,24000,36000,47900}){const float e=a.getSample(0,i)*a.getSample(0,i)+b.getSample(0,i)*b.getSample(0,i);
+        require(std::abs(e-0.25f)<0.01f,"constant energy along the path");}
+    require(res.files[0].second.getFileName()=="spat_voix_Merle.wav","rendered file name");
+    dir.deleteRecursively();
+    std::cout<<"Spatial: DBAP normalised, trajectory, per-bird render A to B at constant energy"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -372,6 +413,7 @@ int main(int argc,char** argv)
     testRoles();
     testMontage();
     testPitchRender();
+    testSpatial();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

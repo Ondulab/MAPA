@@ -20,6 +20,7 @@ juce::var clipToVar (const MontageClip& c)
     o->setProperty ("curveIn", c.curveIn);
     o->setProperty ("curveOut", c.curveOut);
     o->setProperty ("mute", c.mute);
+    o->setProperty ("matrix", c.matrix);
     return juce::var (o);
 }
 
@@ -38,6 +39,7 @@ MontageClip clipFromVar (const juce::var& v)
     c.curveIn = juce::jlimit (0, 2, (int) v.getProperty ("curveIn", 0));
     c.curveOut = juce::jlimit (0, 2, (int) v.getProperty ("curveOut", 0));
     c.mute = (bool) v.getProperty ("mute", false);
+    c.matrix = juce::jlimit (-1, PB_MATRIX - 1, (int) v.getProperty ("matrix", -1));
     if (! std::isfinite (c.speed)) c.speed = 1.0f;
     if (! std::isfinite (c.gainDb)) c.gainDb = 0.0f;
     return c;
@@ -222,6 +224,7 @@ Montage::Compiled Montage::compileRole (const State& s, const juce::String& role
             pc.fade_out_ms = (uint32_t) c.fadeOutMs;
             pc.curve_in = (uint8_t) c.curveIn;
             pc.curve_out = (uint8_t) c.curveOut;
+            pc.matrix = (int8_t) c.matrix; // -1 par défaut : un clip ordinaire n'est jamais modulé
             out.clips.push_back (pc);
             out.files.addIfNotAlreadyThere (c.file);
             // la voix est occupée de la préparation à la fin du clip
@@ -240,6 +243,7 @@ Montage::Compiled Montage::compileRole (const State& s, const juce::String& role
             o->setProperty ("fade_out_ms", c.fadeOutMs);
             o->setProperty ("curve_in", curveKey (c.curveIn));
             o->setProperty ("curve_out", curveKey (c.curveOut));
+            if (c.matrix >= 0) o->setProperty ("matrix", c.matrix);
             clipsJson.add (juce::var (o));
         }
     }

@@ -38,6 +38,8 @@ public:
     void setScore (const juce::String& mac, const std::vector<pb_clip_t>& clips, const std::vector<juce::int64>& holdsUs,
                    int voicesReserved);
     void forget (const juce::String& mac);
+    /** Matrice de gains (spatialisation en direct) de la pré-écoute d'un oiseau. */
+    void setMatrix (const juce::String& mac, const float gains[PB_MATRIX]);
 
     // --- jeu
     void trigger (const juce::String& mac, int slot, int action, float velocity = 1.0f);

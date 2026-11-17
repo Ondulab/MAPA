@@ -30,6 +30,7 @@ struct MontageClip
     int fadeInMs = 0, fadeOutMs = 0;
     int curveIn = 0, curveOut = 0; // voice_curve_t : 0 linéaire, 1 égale puissance, 2 en S
     bool mute = false;
+    int matrix = -1;               // voie de matrice (spatialisation en direct), -1 = aucune
 
     juce::int64 durationUs() const { return (juce::int64) ((double) len / 48000.0 / (double) juce::jmax (0.25f, speed) * 1e6); }
     juce::int64 endUs() const { return startUs + durationUs(); }

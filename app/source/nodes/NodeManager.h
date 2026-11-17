@@ -105,6 +105,8 @@ public:
     void setPlayerSlot (const juce::String& mac, int slot, const PlayerSlot& s);
     /** Gain et vitesse en direct (/mapa/voice/set), mémorisés dans le lecteur. */
     void setPlayerLive (const juce::String& mac, int slot, float gainDb, float speed);
+    /** Matrice de gains (spatialisation en direct, voie B) : 4 voies, linéaires. */
+    void sendMatrix (const juce::String& mac, const std::array<float, MAPA_MATRIX>& gains);
 
     void identify (const juce::String& mac, int durationMs);
 
@@ -147,7 +149,7 @@ private:
     float masterDb = 0.0f;
     TransportState tstate;
     int held = -1;
-    int32_t trigRev = 0;
+    int32_t trigRev = 0, matrixSeq = 0;
     struct PendingSend { juce::String ip; int port = 0; std::vector<juce::uint8> data; int remaining = 0; };
     std::vector<PendingSend> repeats; // déclenchements de lecteurs répétés (même révision)
     bool dirty = false;

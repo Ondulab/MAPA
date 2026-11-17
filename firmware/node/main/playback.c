@@ -62,6 +62,8 @@ void pb_init(pb_t *pb, int16_t *rings[PB_VOICES], uint32_t ring_frames, pb_score
         pb->clip_done_cap = 1;
     pb->ratio = 1.0;
     pb->hold = -1;
+    for (int k = 0; k < PB_MATRIX; ++k)
+        pb->matrix[k] = 1.0f;
 }
 
 /* ======================================================================== */
@@ -160,10 +162,10 @@ static int player_voice_slot(const pb_t *pb)
 
 static void voice_go(pb_t *pb, pb_voice_t *pv, uint32_t skip)
 {
-    (void)pb;
     const float rate_ratio = pv->ready_rate ? (float)pv->ready_rate / (float)PB_RATE : 1.0f;
     const uint32_t declick = (pv->req_offset > 0 || skip > 0) ? PB_DECLICK : 0;
-    voice_begin(&pv->v, pv->ready_total, pv->req_offset, pv->gain, pv->speed * rate_ratio, pv->fade_in, pv->fade_out,
+    const float m = pv->owner == PV_OWN_CLIP && pv->matrix >= 0 && pv->matrix < PB_MATRIX ? pb->matrix[pv->matrix] : 1.0f;
+    voice_begin(&pv->v, pv->ready_total, pv->req_offset, pv->gain * m, pv->speed * rate_ratio, pv->fade_in, pv->fade_out,
                 declick);
     /* fondu d'entrée : reprend la courbe là où le départ décalé la place */
     pv->v.curve_in = pv->curve_in;
@@ -242,6 +244,7 @@ static void schedule(pb_t *pb)
             pv->fade_out = ms_to_frames(c->fade_out_ms);
             pv->curve_in = c->curve_in;
             pv->curve_out = c->curve_out;
+            pv->matrix = c->matrix;
         } else if (!desired && vi >= 0 && pb->voices[vi].phase != PV_ACTIVE) {
             pv_free(pb, vi);
         }
@@ -419,6 +422,7 @@ static int start_player_voice(pb_t *pb, int p, const char *file, const voice_reg
     pv->fade_in = ms_to_frames(fade_in_ms);
     pv->fade_out = ms_to_frames(fade_out_ms);
     pv->curve_in = pv->curve_out = VOICE_CURVE_LINEAR;
+    pv->matrix = -1;
     pb->player_voice[p] = i;
     pb->player_paused[p] = false;
     return i;
@@ -712,6 +716,18 @@ static void apply_set(pb_t *pb, const pb_cmd_t *c)
     }
 }
 
+/* Matrice de gains (spatialisation en direct) : les voix des clips concernés suivent en 25 ms. */
+static void apply_matrix(pb_t *pb, const pb_cmd_t *c)
+{
+    for (int k = 0; k < PB_MATRIX; ++k)
+        pb->matrix[k] = c->matrix[k] >= 0.0f && c->matrix[k] <= 4.0f ? c->matrix[k] : pb->matrix[k];
+    for (int i = 0; i < PB_VOICES; ++i) {
+        pb_voice_t *pv = &pb->voices[i];
+        if (pv->phase == PV_ACTIVE && pv->owner == PV_OWN_CLIP && pv->matrix >= 0 && pv->matrix < PB_MATRIX)
+            voice_set_gain(&pv->v, pv->gain * pb->matrix[pv->matrix], 1200);
+    }
+}
+
 static void apply_v1_play(pb_t *pb, const pb_cmd_t *c)
 {
     pb_clip_t *clip = &pb->v1_clip;
@@ -721,6 +737,7 @@ static void apply_v1_play(pb_t *pb, const pb_cmd_t *c)
     clip->loop = c->loop;
     clip->speed = 1.0f;
     clip->gain = 1.0f;
+    clip->matrix = -1;
     pb->v1_score.n_clips = 1;
     pb->v1_score.n_holds = 0;
     pb->v1_score.voices_reserved = 1;
@@ -852,6 +869,7 @@ static void drain(pb_t *pb)
         case PB_CMD_TRIG: apply_trig(pb, &cmds[k]); break;
         case PB_CMD_SET: apply_set(pb, &cmds[k]); break;
         case PB_CMD_V1_PLAY: apply_v1_play(pb, &cmds[k]); break;
+        case PB_CMD_MATRIX: apply_matrix(pb, &cmds[k]); break;
         }
     }
 }

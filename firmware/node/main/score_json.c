@@ -143,14 +143,14 @@ int pb_score_parse(const char *json, size_t len, pb_score_t *out, int max_voices
             goto done;
         }
         snprintf(clip->file, PB_NAME, "%s", file->valuestring);
-        double id, at, in, ln, sp, gdb, fi, fo;
+        double id, at, in, ln, sp, gdb, fi, fo, mx;
         int loop;
         if (num(c, "id", -1, 0, 4294967295.0, &id) || id < 0 || num(c, "at_us", -1, 0, 9e15, &at) || at < 0 ||
             num(c, "in", 0, 0, 4294967295.0, &in) || num(c, "len", 0, 0, 4294967295.0, &ln) ||
             num(c, "speed", 1, 0.25, 2.0, &sp) || num(c, "gain_db", 0, -80, 12, &gdb) ||
             num(c, "fade_in_ms", 0, 0, 600000, &fi) || num(c, "fade_out_ms", 0, 0, 600000, &fo) ||
             boolean(c, "loop", 0, &loop) || curve(c, "curve_in", &clip->curve_in) ||
-            curve(c, "curve_out", &clip->curve_out)) {
+            curve(c, "curve_out", &clip->curve_out) || num(c, "matrix", -1, -1, PB_MATRIX - 1, &mx)) {
             fail(err, errlen, "clip %d (%s) : valeur absente ou hors bornes", k, clip->file);
             goto done;
         }
@@ -168,6 +168,7 @@ int pb_score_parse(const char *json, size_t len, pb_score_t *out, int max_voices
         clip->gain = db_to_gain(gdb);
         clip->fade_in_ms = (uint32_t)fi;
         clip->fade_out_ms = (uint32_t)fo;
+        clip->matrix = (int8_t)mx;
         out->n_clips++;
     }
 

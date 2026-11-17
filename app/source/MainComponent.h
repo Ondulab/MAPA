@@ -15,6 +15,7 @@
 #include "ui/NodesView.h"
 #include "ui/PlanView.h"
 #include "montage/Montage.h"
+#include "spatial/Spatial.h"
 #include "ui/MasterStrip.h"
 #include "midi/MidiScope.h"
 
@@ -59,6 +60,7 @@ private:
     FileSyncService files { nodes };
     CueList cues { nodes };
     Montage montage;          // avant DocSync : son fil demande les partitions au montage
+    SpatialScene spatial;     // sources spatiales (plan 0.3, lot 5)
     DocSync docs { nodes };
     PreviewEngine preview { files };
     AppContext ctx { nodes, midi, room, files, cues, docs, preview };
@@ -75,6 +77,11 @@ private:
     int previewModeSeen = 0;
     bool previewScoresDirty = true;
     void followPreview();
+    // matrice de gains (voie B) : 30 envois par seconde au plus, seulement ce qui change
+    void followMatrix();
+    struct MatrixTimer : juce::Timer { std::function<void()> tick; void timerCallback() override { tick(); } } matrixTimer;
+    std::map<juce::String, std::array<float, MAPA_MATRIX>> lastMatrix;
+    std::map<juce::String, double> lastMatrixMs;
     MidiScope::SoftTakeover takeover;
     MixerView* mixer = nullptr; // possédé par les onglets ; le panneau Effets vit sous les tranches
     void storeEffectsPanelState();

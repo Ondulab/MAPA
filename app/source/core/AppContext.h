@@ -16,6 +16,9 @@
  *  panneau USB. Définie dans MainComponent.cpp ; une seule instance pour ne pas écraser le fichier. */
 juce::PropertiesFile& sessionPrefs();
 
+class Montage;
+class SpatialScene;
+
 /** Ce que partagent les vues : modèles + sélection courante (thread message). */
 struct AppContext
 {
@@ -37,6 +40,9 @@ struct AppContext
     RehearsalLoop loop;
     /** Pré-écoute du montage au casque : 0 coupée, 1 tous les oiseaux, 2 oiseau sélectionné. */
     int previewMode = 0;
+    /** Montage et sources spatiales de la session (fournis par MainComponent). */
+    Montage* montage = nullptr;
+    SpatialScene* spatial = nullptr;
     /** Affectation guidée en cours : consigne de l'étape (« 3/10 · tournez le contrôle pour… »), vide sinon. */
     juce::String guidedLearnText;
     /** « Effets… » d'un oiseau : le sélectionne, affiche le mixer et déplie le panneau Effets. */
