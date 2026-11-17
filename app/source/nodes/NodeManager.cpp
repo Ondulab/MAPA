@@ -154,11 +154,15 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
             n->proto = mapa_osc_get_i32 (&m, 13, 0);
             n->fxProtocol = mapa_osc_get_i32 (&m, 14, 0);
             n->fxCapabilities = mapa_osc_get_i32 (&m, 15, 0);
+            n->voices = mapa_osc_get_i32 (&m, MAPA_HELLO_ARG_VOICES, 0);
+            n->httpPort = mapa_osc_get_i32 (&m, MAPA_HELLO_ARG_HTTP_PORT, 0);
+            if (n->httpPort <= 0 || n->httpPort > 65535)
+                n->httpPort = MAPA_PORT_HTTP;
             n->lastSeenMs = nowMs();
             n->everSeen = true;
 
             // STOP non confirmé : ce hello a été émis après la fin du fondu (marge 150 ms)
-            if (n->stopPending && n->lastSeenMs > n->stopSentMs + n->stopFadeMs + 150.0)
+            if (! n->isV2() && n->stopPending && n->lastSeenMs > n->stopSentMs + n->stopFadeMs + 150.0)
             {
                 if (n->state == MAPA_STATE_PLAYING || n->state == MAPA_STATE_ARMED)
                 {
@@ -192,8 +196,7 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
                 n->fxNoAckLogged = false;
                 sendFxLocked (*n);
                 sendGainLocked (*n, 0);
-                if (playing)
-                    sendPlayLocked (*n);
+                sendTransportLocked (*n); // v2 : état courant ; 0.2 : PLAY avec la date d'origine (rattrapage)
             }
         }
 
@@ -236,6 +239,12 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
                 }
         }
         if (line.isNotEmpty()) log (line);
+        return;
+    }
+
+    if (address == MAPA_OSC_VOICES)
+    {
+        handleVoices (m, ip, port);
         return;
     }
 
@@ -370,11 +379,111 @@ void NodeManager::sendConfigLocked (const NodeInfo& n)
 
 void NodeManager::sendPlayLocked (const NodeInfo& n)
 {
+    // firmware 0.2 : le fichier affecté démarre à la position de la pièce
     juce::uint8 out[256];
     const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_PLAY, "ishhi", 0, n.file.toRawUTF8(),
-                                  (int64_t) playStartUs, (int64_t) 0, n.loop ? 1 : 0);
+                                  (int64_t) tstate.tMaster, (int64_t) (tstate.posUs * 48000 / 1000000),
+                                  n.loop ? 1 : 0);
     if (k > 0)
         sendToNode (n, out, k);
+}
+
+void NodeManager::sendTransportLocked (NodeInfo& n)
+{
+    if (n.ip.isEmpty() || n.port == 0)
+        return;
+    n.transportSentMs = nowMs();
+    if (n.isV2())
+    {
+        juce::uint8 out[96];
+        const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_TRANSPORT, "iihhi", tstate.rev, (int) tstate.state,
+                                      (int64_t) tstate.tMaster, (int64_t) tstate.posUs, tstate.fadeMs);
+        if (k > 0)
+            sendToNode (n, out, k);
+        return;
+    }
+    if (tstate.state == Transport::Play)
+        sendPlayLocked (n); // la pause n'existe pas en 0.2 : l'arrêt est envoyé par broadcastTransportLocked
+}
+
+void NodeManager::broadcastTransportLocked()
+{
+    juce::uint8 stopMsg[64];
+    const int ks = mapa_osc_build (stopMsg, sizeof stopMsg, MAPA_OSC_STOP, "hi", (int64_t) 0, juce::jmax (1, tstate.fadeMs));
+    const auto now = nowMs();
+    for (auto& n : nodes)
+    {
+        if (! n.isV2() && tstate.state != Transport::Play)
+        {
+            // firmware 0.2 : arrêt (aussi pour une pause), réconcilié au hello s'il est perdu
+            n.stopPending = true;
+            n.stopSentMs = now;
+            n.stopFadeMs = juce::jmax (0, tstate.fadeMs);
+            n.stopRetryLogged = false;
+            if (ks > 0)
+                sendToNode (n, stopMsg, ks);
+            continue;
+        }
+        n.stopPending = false;
+        if (n.isOnline (now, timeoutMs()))
+            sendTransportLocked (n);
+    }
+}
+
+int32_t NodeManager::nextRev (int32_t last) const
+{
+    // croissante même après un redémarrage de l'app (PROTOCOL.md, Révisions)
+    return juce::jmax (last + 1, (int32_t) (juce::Time::currentTimeMillis() / 1000));
+}
+
+void NodeManager::handleVoices (const mapa_osc_msg_t& m, const juce::String& ip, int port)
+{
+    if (m.argc < 7 + 2 * MAPA_PLAYERS)
+        return;
+    juce::String heldName;
+    int heldIndex = -1;
+    juce::int64 heldPos = 0;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& n : nodes)
+        {
+            if (n.ip != ip || n.port != port)
+                continue;
+            n.transportAck = mapa_osc_get_i32 (&m, 0, 0);
+            n.trigAck = mapa_osc_get_i32 (&m, 1, 0);
+            n.scoreSha = juce::String::fromUTF8 (mapa_osc_get_str (&m, 2, ""));
+            n.piecePosUs = mapa_osc_get_i64 (&m, 3, 0);
+            n.hold = mapa_osc_get_i32 (&m, 4, -1);
+            n.freeVoices = mapa_osc_get_i32 (&m, 5, 0);
+            n.refused = mapa_osc_get_i32 (&m, 6, 0);
+            for (int k = 0; k < MAPA_PLAYERS; ++k)
+            {
+                n.playerState[(size_t) k] = mapa_osc_get_i32 (&m, 7 + 2 * k, 0);
+                n.playerPos[(size_t) k] = mapa_osc_get_i64 (&m, 8 + 2 * k, 0);
+            }
+            n.voicesMs = nowMs();
+            // point d'arrêt atteint par un oiseau qui a bien la lecture courante : la pièce attend un GO
+            if (n.hold >= 0 && tstate.state == Transport::Play && n.transportAck == tstate.rev)
+            {
+                heldIndex = n.hold;
+                heldPos = n.piecePosUs;
+                heldName = n.displayName();
+            }
+            break;
+        }
+        if (heldIndex >= 0)
+        {
+            held = heldIndex;
+            tstate.state = Transport::Pause;
+            tstate.posUs = heldPos;
+            tstate.tMaster = 0;
+            tstate.fadeMs = 10;
+            tstate.rev = nextRev (tstate.rev);
+            broadcastTransportLocked(); // les autres oiseaux se figent au même point
+        }
+    }
+    if (heldIndex >= 0)
+        log ("Point d'arrêt "_u8 + juce::String (heldIndex + 1) + " atteint : en attente de GO"_u8);
 }
 
 // ---------------------------------------------------------------------------
@@ -481,9 +590,18 @@ void NodeManager::timerCallback()
     const double now = juce::Time::getMillisecondCounterHiRes();
     juce::StringArray lines, details;
     const juce::ScopedLock sl (lock);
+    for (auto& r : repeats) // déclenchements : deux répétitions, 50 ms d'écart
+        if (r.remaining-- > 0)
+            sendTo (r.ip, r.port, r.data.data(), (int) r.data.size());
+    repeats.erase (std::remove_if (repeats.begin(), repeats.end(), [] (const PendingSend& r) { return r.remaining <= 0; }),
+                   repeats.end());
     for (auto& n : nodes)
     {
         const bool online = n.isOnline (now, timeoutMs());
+        // état de transport : répété toutes les 200 ms jusqu'à l'accusé, puis toutes les 2 s
+        if (online && n.isV2() && ((n.transportAck != tstate.rev && now - n.transportSentMs >= 200)
+                                   || now - n.transportSentMs >= 2000))
+            sendTransportLocked (n);
         if (n.wasOnline && ! online) lines.add ("« "_u8 + n.displayName() + " » hors ligne"_u8);
         n.wasOnline = online;
         if (online && n.fxProtocol == MAPA_FX_PROTOCOL_VERSION && ! n.fxNoAckLogged && n.fxAck != n.fxRevision
@@ -620,64 +738,190 @@ void NodeManager::setLoop (const juce::String& mac, bool loop)
     }
 }
 
-void NodeManager::playAll (int startDelayMs)
+void NodeManager::transportPlay (int startDelayMs)
 {
     int count = 0;
+    juce::int64 pos;
     {
         const juce::ScopedLock sl (lock);
-        playStartUs = MasterClock::nowUs() + (juce::int64) startDelayMs * 1000;
-        playing = true;
-        const auto now = nowMs();
-        for (auto& n : nodes)
-        {
-            n.stopPending = false;
-            if (n.isOnline (now, timeoutMs()))
-            {
-                sendPlayLocked (n);
-                ++count;
-            }
-        }
+        if (tstate.state == Transport::Play)
+            return;
+        tstate.posUs = tstate.state == Transport::Stop ? 0 : tstate.posUs;
+        tstate.state = Transport::Play;
+        tstate.tMaster = MasterClock::nowUs() + (juce::int64) juce::jmax (0, startDelayMs) * 1000;
+        tstate.fadeMs = 0;
+        tstate.rev = nextRev (tstate.rev);
+        held = -1;
+        pos = tstate.posUs;
+        broadcastTransportLocked();
+        for (const auto& n : nodes)
+            count += n.isOnline (nowMs(), timeoutMs()) ? 1 : 0;
     }
-    log ("PLAY : "_u8 + juce::String (count) + (count > 1 ? " oiseaux" : " oiseau"));
-    detail ("PLAY : départ à T+"_u8 + juce::String (startDelayMs) + " ms");
+    log ("Lecture : "_u8 + juce::String (count) + (count > 1 ? " oiseaux" : " oiseau")
+         + (pos > 0 ? " depuis "_u8 + juce::String ((double) pos * 1e-6, 1) + " s" : juce::String()));
+    detail ("PLAY : départ à T+"_u8 + juce::String (startDelayMs) + " ms, révision " + juce::String (tstate.rev));
+}
+
+void NodeManager::transportPause (int fadeMs)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (tstate.state != Transport::Play)
+            return;
+        // même date pour tous (petite avance réseau) ; l'horloge se fige à la fin du fondu
+        const auto t = MasterClock::nowUs() + 60000;
+        const auto at = t >= tstate.tMaster ? tstate.posUs + (t - tstate.tMaster) : tstate.posUs;
+        tstate.state = Transport::Pause;
+        tstate.posUs = at + (juce::int64) juce::jmax (10, fadeMs) * 1000;
+        tstate.tMaster = t;
+        tstate.fadeMs = juce::jmax (10, fadeMs);
+        tstate.rev = nextRev (tstate.rev);
+        broadcastTransportLocked();
+    }
+    log (fadeMs >= 200 ? "Pause d'urgence"_u8 : "Pause"_u8);
+}
+
+void NodeManager::transportStop (int fadeMs)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        tstate.state = Transport::Stop;
+        tstate.posUs = 0;
+        tstate.tMaster = 0;
+        tstate.fadeMs = juce::jmax (1, fadeMs);
+        tstate.rev = nextRev (tstate.rev);
+        held = -1;
+        broadcastTransportLocked();
+    }
+    detail ("STOP (fondu " + juce::String (fadeMs) + " ms)");
+}
+
+void NodeManager::transportSeek (juce::int64 posUs, int startDelayMs)
+{
+    posUs = juce::jmax<juce::int64> (0, posUs);
+    const juce::ScopedLock sl (lock);
+    if (tstate.state == Transport::Play)
+    {
+        tstate.tMaster = MasterClock::nowUs() + (juce::int64) juce::jmax (0, startDelayMs) * 1000;
+        tstate.fadeMs = 0;
+    }
+    else
+    {
+        tstate.state = Transport::Pause; // les oiseaux préparent leurs voix à cette position
+        tstate.tMaster = 0;
+        tstate.fadeMs = 10;
+    }
+    tstate.posUs = posUs;
+    tstate.rev = nextRev (tstate.rev);
+    held = -1;
+    broadcastTransportLocked();
+}
+
+NodeManager::TransportState NodeManager::transport() const
+{
+    const juce::ScopedLock sl (lock);
+    return tstate;
+}
+
+juce::int64 NodeManager::piecePositionUs() const
+{
+    const juce::ScopedLock sl (lock);
+    if (tstate.state != Transport::Play)
+        return tstate.posUs;
+    const auto now = MasterClock::nowUs();
+    return now > tstate.tMaster ? tstate.posUs + (now - tstate.tMaster) : tstate.posUs;
+}
+
+int NodeManager::heldAt() const
+{
+    const juce::ScopedLock sl (lock);
+    return held;
+}
+
+int NodeManager::suggestedStartDelayMs() const
+{
+    const juce::ScopedLock sl (lock);
+    int worst = 0;
+    const auto now = nowMs();
+    for (const auto& n : nodes)
+        if (n.isOnline (now, timeoutMs()))
+            worst = juce::jmax (worst, n.rttUs / 1000);
+    return juce::jlimit (80, 300, 2 * worst + 40);
 }
 
 void NodeManager::stopAll (int fadeMs, bool quiet)
 {
-    juce::uint8 out[64];
-    const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_STOP, "hi", (int64_t) 0, fadeMs);
-    {
-        const juce::ScopedLock sl (lock);
-        playing = false;
-        const auto now = nowMs();
-        for (auto& n : nodes)
-        {
-            // y compris les oiseaux hors ligne : ils jouent peut-être encore et
-            // recevront l'arrêt à leur premier hello (réconciliation)
-            n.stopPending = true;
-            n.stopSentMs = now;
-            n.stopFadeMs = juce::jmax (0, fadeMs);
-            n.stopRetryLogged = false;
-            if (k > 0)
-                sendToNode (n, out, k);
-        }
-    }
-    if (! quiet) log ("STOP");
-    detail ("STOP (fondu " + juce::String (fadeMs) + " ms)");
+    transportStop (fadeMs);
+    if (! quiet)
+        log ("STOP");
 }
 
 bool NodeManager::isPlaying() const
 {
     const juce::ScopedLock sl (lock);
-    return playing;
+    return tstate.state == Transport::Play;
 }
 
-double NodeManager::playheadSeconds() const
+void NodeManager::triggerPlayer (const juce::String& mac, int slot, int action, float velocity, bool synced)
+{
+    if (slot < 0 || slot >= MAPA_PLAYERS)
+        return;
+    const juce::ScopedLock sl (lock);
+    auto* n = findLocked (mac);
+    if (n == nullptr || ! n->isV2() || n->ip.isEmpty())
+        return;
+    trigRev = nextRev (trigRev);
+    const auto t = synced ? MasterClock::nowUs() + (juce::int64) suggestedStartDelayMs() * 1000 : 0;
+    juce::uint8 out[96];
+    const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_VOICE_TRIG, "iiihf", trigRev, slot, action, (int64_t) t,
+                                  (double) juce::jlimit (0.0f, 4.0f, velocity));
+    if (k <= 0)
+        return;
+    sendToNode (*n, out, k);
+    repeats.push_back ({ n->ip, n->port, std::vector<juce::uint8> (out, out + k), 2 });
+}
+
+void NodeManager::setPlayers (const juce::String& mac, const PlayerBank& bank)
 {
     const juce::ScopedLock sl (lock);
-    if (! playing)
-        return 0.0;
-    return (double) juce::jmax<juce::int64> (0, MasterClock::nowUs() - playStartUs) * 1.0e-6;
+    if (auto* n = findLocked (mac))
+    {
+        n->players = bank;
+        dirty = true;
+    }
+}
+
+void NodeManager::setPlayerSlot (const juce::String& mac, int slot, const PlayerSlot& s)
+{
+    if (slot < 0 || slot >= MAPA_PLAYERS)
+        return;
+    const juce::ScopedLock sl (lock);
+    if (auto* n = findLocked (mac))
+    {
+        n->players[(size_t) slot] = s;
+        dirty = true;
+    }
+}
+
+void NodeManager::setPlayerLive (const juce::String& mac, int slot, float gainDb, float speed)
+{
+    if (slot < 0 || slot >= MAPA_PLAYERS)
+        return;
+    const juce::ScopedLock sl (lock);
+    auto* n = findLocked (mac);
+    if (n == nullptr)
+        return;
+    auto& p = n->players[(size_t) slot];
+    p.gainDb = juce::jlimit (-80.0f, 12.0f, gainDb);
+    p.speed = juce::jlimit (0.25f, 2.0f, speed);
+    dirty = true;
+    if (! n->isV2())
+        return;
+    juce::uint8 out[64];
+    const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_VOICE_SET, "iffi", slot,
+                                  (double) MapaTheme::dbToGain (p.gainDb), (double) p.speed, 20);
+    if (k > 0)
+        sendToNode (*n, out, k);
 }
 
 void NodeManager::identify (const juce::String& mac, int durationMs)

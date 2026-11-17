@@ -2,6 +2,9 @@
 
 #include <JuceHeader.h>
 #include "mapa_fx.h"
+#include "players/PlayerSlot.h"
+
+#include <array>
 
 /**
  * État d'un nœud tel que vu par le maître : ce que remonte /mapa/hello
@@ -25,6 +28,19 @@ struct NodeInfo
     double lastSeenMs = 0;    // juce::Time::getMillisecondCounterHiRes()
     bool everSeen = false;
 
+    // --- v2 (firmware 0.3+) : hello index 16/17, puis /mapa/voices à 10 Hz
+    int voices = 0;           // 0 = firmware 0.2 (une piste, /mapa/play)
+    int httpPort = 80;
+    bool isV2() const { return voices > 0; }
+    int32_t transportAck = 0, trigAck = 0;
+    juce::String scoreSha;
+    juce::int64 piecePosUs = 0;
+    int hold = -1, freeVoices = 0, refused = 0;
+    std::array<int, MAPA_PLAYERS> playerState {};
+    std::array<juce::int64, MAPA_PLAYERS> playerPos {};
+    double voicesMs = 0;          // dernier /mapa/voices
+    double transportSentMs = 0;   // dernier envoi de l'état de transport
+
     // --- vumètre (/mapa/meter)
     float rms = 0, peak = 0;
 
@@ -35,8 +51,9 @@ struct NodeInfo
     bool placed = false;      // déjà posé sur le plan par l'utilisateur
     float gainDb = -6.0f;
     bool mute = false, solo = false;
-    juce::String file;        // fichier affecté ("" = défaut du nœud)
+    juce::String file;        // fichier affecté ("" = défaut du nœud) — firmware 0.2 ; en 0.3, lecteur 0
     bool loop = false;
+    PlayerBank players;       // lecteurs (pads) de l'oiseau, v2
     // sortie analogique du nœud (/mapa/audio/out)
     bool paOn = true;   // ampli HP intégré
     int outRoute = 0;   // 0 = casque/ligne + HP, 1 = casque/ligne seul, 2 = HP seuls
@@ -71,6 +88,9 @@ struct NodeInfo
     bool fading = false;
     float fadeFromDb = 0, fadeToDb = 0;
     double fadeStartMs = 0, fadeDurMs = 0;
+
+    /** Rôle prévu, pas encore associé à une carte : sa clé n'est pas une MAC. */
+    bool isVirtual() const { return mac.startsWith ("role-"); }
 
     bool isOnline (double nowMs, double timeoutMs) const
     {

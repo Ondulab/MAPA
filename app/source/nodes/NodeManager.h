@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "nodes/NodeInfo.h"
+#include "mapa_osc.h"
+#include "mapa_protocol.h"
 
 /**
  * Gestion des nœuds MAPA côté maître.
@@ -59,12 +61,45 @@ public:
     void setLoop (const juce::String& mac, bool loop);
     void setAudioOut (const juce::String& mac, bool paOn, int route, int outVolDb);
     void setFx (const juce::String& mac, const mapa_fx_config_t& config);
-    // --- transport (mode 1 : lecture SD synchronisée)
-    void playAll (int startDelayMs);
+    // --- transport de la pièce (protocole v2 ; firmware 0.2 : /mapa/play et /mapa/stop)
+    enum class Transport { Stop = MAPA_TRANSPORT_STOP, Play = MAPA_TRANSPORT_PLAY, Pause = MAPA_TRANSPORT_PAUSE };
+    /** État publié : la pièce est à posUs à la date maître tMaster (Play), ou figée à posUs. */
+    struct TransportState
+    {
+        Transport state = Transport::Stop;
+        int32_t rev = 0;
+        juce::int64 tMaster = 0, posUs = 0;
+        int fadeMs = 0;
+    };
+    /** Lecture depuis la position courante, départ commun dans startDelayMs. */
+    void transportPlay (int startDelayMs);
+    /** Pause : position gardée. fadeMs 10 = normale, 300 = pause d'urgence (Échap). */
+    void transportPause (int fadeMs = 10);
+    /** Arrêt : fondu puis retour au début. */
+    void transportStop (int fadeMs = 300);
+    /** Déplacement : en lecture, repart de posUs ; à l'arrêt ou en pause, prépare la pause à posUs. */
+    void transportSeek (juce::int64 posUs, int startDelayMs = MAPA_DEFAULT_START_DELAY_MS);
+    TransportState transport() const;
+    juce::int64 piecePositionUs() const;
+    /** Indice du point d'arrêt où la pièce attend un GO, -1 sinon. */
+    int heldAt() const;
+    /** Délai de départ synchronisé conseillé d'après les RTT mesurés (80 à 300 ms). */
+    int suggestedStartDelayMs() const;
+
+    // compatibilité (cues, raccourcis)
+    void playAll (int startDelayMs) { transportPlay (startDelayMs); }
     void stopAll (int fadeMs, bool quiet = false);
     bool isPlaying() const;
-    /** Position de lecture en secondes (temps maître depuis t_start), 0 si arrêté. */
-    double playheadSeconds() const;
+    /** Position de la pièce en secondes. */
+    double playheadSeconds() const { return (double) piecePositionUs() * 1.0e-6; }
+
+    // --- lecteurs (pads), v2
+    /** Déclenchement : action MAPA_ACT_*, répété 3 fois (même révision). synced = départ commun. */
+    void triggerPlayer (const juce::String& mac, int slot, int action, float velocity = 1.0f, bool synced = false);
+    void setPlayers (const juce::String& mac, const PlayerBank& bank);
+    void setPlayerSlot (const juce::String& mac, int slot, const PlayerSlot& s);
+    /** Gain et vitesse en direct (/mapa/voice/set), mémorisés dans le lecteur. */
+    void setPlayerLive (const juce::String& mac, int slot, float gainDb, float speed);
 
     void identify (const juce::String& mac, int durationMs);
 
@@ -94,6 +129,10 @@ private:
     void sendAudioOutLocked (const NodeInfo& n);
     void sendFxLocked (NodeInfo& n);
     void sendPlayLocked (const NodeInfo& n);
+    void sendTransportLocked (NodeInfo& n);
+    void broadcastTransportLocked();
+    int32_t nextRev (int32_t last) const;
+    void handleVoices (const mapa_osc_msg_t& m, const juce::String& ip, int port);
     float effectiveGainLocked (const NodeInfo& n) const;
     NodeInfo* findLocked (const juce::String& mac);
     const NodeInfo* findLocked (const juce::String& mac) const;
@@ -101,8 +140,11 @@ private:
     mutable juce::CriticalSection lock;
     std::vector<NodeInfo> nodes;
     float masterDb = 0.0f;
-    bool playing = false;
-    juce::int64 playStartUs = 0;
+    TransportState tstate;
+    int held = -1;
+    int32_t trigRev = 0;
+    struct PendingSend { juce::String ip; int port = 0; std::vector<juce::uint8> data; int remaining = 0; };
+    std::vector<PendingSend> repeats; // déclenchements de lecteurs répétés (même révision)
     bool dirty = false;
 
     juce::CriticalSection sendLock;

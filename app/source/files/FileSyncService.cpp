@@ -164,8 +164,8 @@ void FileSyncService::run()
                 return;
             if (! n.isOnline (now, nodes.timeoutMs()) || n.ip.isEmpty() || n.port == 0)
                 continue;
-            if (n.ip == "127.0.0.1")
-                continue; // faux nœud du simulateur : pas de serveur HTTP
+            if (n.ip == "127.0.0.1" && ! n.isV2())
+                continue; // ancien simulateur (0.2) : pas de serveur HTTP
             bool busy;
             {
                 const juce::ScopedLock sl (lock);
@@ -173,15 +173,15 @@ void FileSyncService::run()
                     || otaTransfers[n.mac].state == TransferState::Running || otaTransfers[n.mac].state == TransferState::Queued;
             }
             if (! busy) // la SD du nœud est occupée par l'envoi
-                fetchListing (n.mac, n.ip);
+                fetchListing (n.mac, n.ip, n.httpPort);
         }
         wait ((int) kListingPeriodMs);
     }
 }
 
-void FileSyncService::fetchListing (const juce::String& mac, const juce::String& ip)
+void FileSyncService::fetchListing (const juce::String& mac, const juce::String& ip, int port)
 {
-    const auto r = HttpClient::get (ip, "/files", 2500);
+    const auto r = HttpClient::request (ip, port, "GET", "/files", nullptr, 0, {}, 2500);
     RemoteListing l;
     l.fetchedMs = nowMs();
     if (r.ok())
@@ -214,18 +214,22 @@ bool FileSyncService::syncNode (const juce::String& mac)
 {
     if (cancelFlag && isBusy()) return false;
     juce::String ip, assigned;
+    int port = MAPA_PORT_HTTP;
+    bool v2 = false;
     for (auto& n : nodes.snapshot())
         if (n.mac == mac && n.isOnline (nowMs(), nodes.timeoutMs()))
         {
-            if (n.state == MAPA_STATE_ARMED || n.state == MAPA_STATE_PLAYING)
+            if (n.state == MAPA_STATE_ARMED || n.state == MAPA_STATE_PLAYING || n.state == MAPA_STATE_PAUSED)
             {
                 nodes.log ("Fichiers : arrêtez la lecture avant de synchroniser « "_u8 + n.displayName() + " »"_u8);
                 return false;
             }
             ip = n.ip;
+            port = n.httpPort;
+            v2 = n.isV2();
             assigned = n.file;
         }
-    if (ip.isEmpty() || ip == "127.0.0.1" || assigned.isEmpty())
+    if (ip.isEmpty() || (ip == "127.0.0.1" && ! v2) || assigned.isEmpty())
         return false;
 
     LibraryItem item;
@@ -249,7 +253,7 @@ bool FileSyncService::syncNode (const juce::String& mac)
         t.total = item.size;
     }
     cancelFlag = false;
-    pool.addJob ([this, mac, ip, item] { upload (mac, ip, item); });
+    pool.addJob ([this, mac, ip, port, item] { upload (mac, ip, port, item); });
     return true;
 }
 
@@ -273,7 +277,7 @@ bool FileSyncService::isBusy() const
     return std::any_of (transfers.begin(), transfers.end(), active) || std::any_of (otaTransfers.begin(), otaTransfers.end(), active);
 }
 
-void FileSyncService::upload (juce::String mac, juce::String ip, LibraryItem item)
+void FileSyncService::upload (juce::String mac, juce::String ip, int port, LibraryItem item)
 {
     {
         const juce::ScopedLock sl (lock);
@@ -288,7 +292,7 @@ void FileSyncService::upload (juce::String mac, juce::String ip, LibraryItem ite
         t.startMs = nowMs();
     }
     nodes.log ("Fichiers : vérification de « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " »"_u8);
-    const auto result = FileSyncJob::run (ip, 80, item.file, item.name,
+    const auto result = FileSyncJob::run (ip, port, item.file, item.name,
         [this, mac] (const juce::String& phase, juce::int64 sent, juce::int64 total) {
             const juce::ScopedLock sl (lock);
             auto& t = transfers[mac];
@@ -306,7 +310,7 @@ void FileSyncService::upload (juce::String mac, juce::String ip, LibraryItem ite
         t.message = result.ok ? (result.uploaded ? "envoyé et vérifié"_u8 : "identique, vérifié"_u8) : result.error;
     }
     nodes.log ("Fichiers : « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " » : "_u8 + transfer (mac).message);
-    fetchListing (mac, ip);
+    fetchListing (mac, ip, port);
 }
 
 // ---------------------------------------------------------------------------

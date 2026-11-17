@@ -86,8 +86,8 @@ public:
 
 private:
     void run() override;
-    void fetchListing (const juce::String& mac, const juce::String& ip);
-    void upload (juce::String mac, juce::String ip, LibraryItem item);
+    void fetchListing (const juce::String& mac, const juce::String& ip, int port);
+    void upload (juce::String mac, juce::String ip, int port, LibraryItem item);
     void otaUpload (juce::String mac, juce::String ip, juce::File bin);
 
     juce::String nameOf (const juce::String& mac) const;

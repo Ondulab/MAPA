@@ -19,5 +19,5 @@ target_sources(MapaInteractionProbe PRIVATE interactions.cpp
     ../source/cues/CueList.cpp ../source/files/FileSyncService.cpp ../source/files/FileSyncJob.cpp
     ../source/files/HttpClient.cpp ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
 target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol)
-target_compile_definitions(MapaInteractionProbe PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_compile_definitions(MapaInteractionProbe PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(MapaInteractionProbe PRIVATE juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_cryptography)

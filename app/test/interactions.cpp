@@ -71,9 +71,51 @@ static void testStopReconciliation()
     std::cout<<"Transport: lost STOP resent until the bird reports idle, KEY1 local playback preserved"<<std::endl;
 }
 
-int main()
+// Transport v2 face au simulateur Python (tools/test_app_transport.py) : la sonde écoute,
+// annonce son port, attend deux oiseaux v2 puis joue lecture / pause / déplacement / arrêt.
+// les répétitions du transport passent par un juce::Timer : la boucle de messages doit tourner
+static void pump(int ms){juce::MessageManager::getInstance()->runDispatchLoopUntil(ms);}
+
+static int transportV2Probe()
+{
+    NodeManager nm;int port=0;
+    for(int p=39200;p<39260&&port==0;++p)if(nm.start(p))port=p;
+    std::cout<<"PORT "<<port<<std::endl;
+    auto waitFor=[&](auto cond,double seconds){const auto end=juce::Time::getMillisecondCounterHiRes()+seconds*1000;
+        while(juce::Time::getMillisecondCounterHiRes()<end){if(cond())return true;pump(20);}return cond();};
+    auto birds=[&]{std::vector<NodeInfo> v;for(auto&n:nm.snapshot())if(n.isV2()&&n.voicesMs>0)v.push_back(n);return v;};
+    if(!waitFor([&]{return birds().size()==2;},8)){std::cerr<<"FAIL: two v2 birds online"<<std::endl;return 1;}
+    auto acked=[&]{const auto rev=nm.transport().rev;for(auto&n:birds())if(n.transportAck!=rev)return false;return true;};
+    nm.transportPlay(200);
+    if(!waitFor(acked,3)){std::cerr<<"FAIL: PLAY acknowledged despite losses"<<std::endl;return 1;}
+    pump(600);
+    nm.transportPause(10);
+    if(!waitFor(acked,3)){std::cerr<<"FAIL: PAUSE acknowledged"<<std::endl;return 1;}
+    pump(300);
+    const auto at=nm.piecePositionUs();
+    for(auto&n:birds())if(std::llabs(n.piecePosUs-at)>30000){std::cerr<<"FAIL: birds frozen where the master paused ("
+        <<n.piecePosUs<<" vs "<<at<<")"<<std::endl;return 1;}
+    nm.transportSeek(5000000);
+    if(!waitFor(acked,3)){std::cerr<<"FAIL: seek acknowledged"<<std::endl;return 1;}
+    pump(300);
+    for(auto&n:birds())if(n.piecePosUs!=5000000){std::cerr<<"FAIL: seek while paused"<<std::endl;return 1;}
+    nm.transportPlay(150);
+    if(!waitFor(acked,3)){std::cerr<<"FAIL: resume acknowledged"<<std::endl;return 1;}
+    pump(500);
+    for(auto&n:birds())if(n.piecePosUs<5000000){std::cerr<<"FAIL: resume from the seek position"<<std::endl;return 1;}
+    nm.transportStop(50);
+    if(!waitFor(acked,3)){std::cerr<<"FAIL: STOP acknowledged"<<std::endl;return 1;}
+    pump(300);
+    for(auto&n:birds())if(n.piecePosUs!=0){std::cerr<<"FAIL: STOP returns to the start"<<std::endl;return 1;}
+    nm.stop();
+    std::cout<<"Transport v2: play, pause, seek, resume and stop acknowledged by every bird despite 30 % losses"<<std::endl;
+    return 0;
+}
+
+int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if(argc>1&&juce::String(argv[1])=="--transport-v2")return transportV2Probe();
     testStopReconciliation();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
