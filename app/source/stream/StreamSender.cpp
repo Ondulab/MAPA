@@ -31,7 +31,7 @@ juce::String StreamSender::start (int latencyMs)
     latency.store (juce::jlimit (40, 1000, latencyMs));
     int needed = 2;
     for (auto& c : channel) needed = juce::jmax (needed, c.load() + 1);
-    const auto err = deviceManager.initialise (needed, 0, nullptr, true);
+    const auto err = deviceManager.initialise (needed, 2, nullptr, true); // sorties 1-2 : écoute en régie
     if (err.isNotEmpty()) return err;
     auto* dev = deviceManager.getCurrentAudioDevice();
     if (dev == nullptr || dev->getActiveInputChannels().countNumberOfSetBits() == 0)
@@ -98,9 +98,22 @@ void StreamSender::beginForTest (double deviceRate, int latencyMs)
     reset (deviceRate);
 }
 
+void StreamSender::setMonitor (bool on, int extraMs)
+{
+    monitorExtra.store (juce::jlimit (0, 500, extraMs));
+    monitorOn.store (on);
+}
+
+int StreamSender::monitorDelayFrames() const
+{
+    return (int) std::lround ((latency.load() + monitorExtra.load()) * rate / 1000.0);
+}
+
 void StreamSender::reset (double deviceRate)
 {
     rate = deviceRate > 0 ? deviceRate : 48000.0;
+    monitorLine.assign ((size_t) (rate * 1.6) + 1, 0.0f); // latence (≤ 1 s) + décalage (≤ 0,5 s)
+    monitorWrite = 0;
     phase = 0.0;
     prev.fill (0.0f);
     started = false;
@@ -112,9 +125,34 @@ void StreamSender::reset (double deviceRate)
 void StreamSender::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
                                                      int numSamples, const juce::AudioIODeviceCallbackContext&)
 {
-    for (int c = 0; c < numOut; ++c)
-        if (out[c] != nullptr) juce::FloatVectorOperations::clear (out[c], numSamples);
     processInput (in, numIn, numSamples);
+    processMonitor (in, numIn, out, numOut, numSamples);
+}
+
+void StreamSender::processMonitor (const float* const* in, int numIn, float* const* out, int numOut, int frames)
+{
+    for (int c = 0; c < numOut; ++c)
+        if (out[c] != nullptr) juce::FloatVectorOperations::clear (out[c], frames);
+    if (monitorLine.empty()) return;
+    const int size = (int) monitorLine.size();
+    const int delay = juce::jlimit (0, size - 1, monitorDelayFrames());
+    const bool on = monitorOn.load();
+    for (int i = 0; i < frames; ++i)
+    {
+        float sum = 0.0f;
+        for (int s = 0; s < kSources; ++s)
+        {
+            const int c = channel[(size_t) s].load();
+            if (c >= 0 && c < numIn && in[c] != nullptr) sum += in[c][i];
+        }
+        monitorLine[(size_t) monitorWrite] = sum;
+        int r = monitorWrite - delay;
+        if (r < 0) r += size;
+        const float v = on ? monitorLine[(size_t) r] : 0.0f;
+        for (int c = 0; c < juce::jmin (numOut, 2); ++c)
+            if (out[c] != nullptr) out[c][i] = v;
+        if (++monitorWrite == size) monitorWrite = 0;
+    }
 }
 
 void StreamSender::writeFrames (const float* frame8, int count)

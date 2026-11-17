@@ -594,6 +594,7 @@ void MainComponent::followStream()
     channels.fill (-1);
     for (size_t k = 0; k < live.size(); ++k) channels[k] = live[k]->inputChannel;
     stream.setSourceChannels (channels);
+    stream.setMonitor (spatial.monitor, spatial.monitorExtraMs);
     const auto birds = nodes.snapshot();
     std::vector<juce::Point<float>> speakers;
     for (const auto& n : birds) speakers.push_back ({ n.x, n.y });

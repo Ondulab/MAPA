@@ -23,6 +23,10 @@
  * restent contigus. Un décrochage > 50 ms (carte son bloquée) est rattrapé d'un
  * coup (silence inséré ou trames écartées) ; l'oiseau se recale.
  *
+ * Écoute en régie (E29) : en option, la somme des sources « Direct » sort sur la
+ * carte son du Mac, retardée de la latence du flux + un décalage (distance de la
+ * régie aux oiseaux) : la régie entend le direct en même temps que la salle.
+ *
  * Fils : la carte son écrit dans une FIFO (sans verrou) ; un fil d'envoi lit des
  * blocs de 480 trames, mélange, code et envoie. Les gains changent sur une rampe
  * de 10 ms (un paquet), sans clic.
@@ -55,6 +59,11 @@ public:
     /** Oiseaux destinataires et leurs gains (fil message, ~30 Hz). */
     void setRoutes (const std::vector<Route>& routes);
 
+    /** Écoute en régie : somme des sources sur les sorties 1-2, retardée de latence + extraMs (0 à 500). */
+    void setMonitor (bool on, int extraMs);
+    /** Retard total de l'écoute en régie, en trames de la carte son. */
+    int monitorDelayFrames() const;
+
     struct Stats
     {
         juce::uint64 packets = 0, blocks = 0;
@@ -71,6 +80,7 @@ public:
     void beginForTest (double deviceRate, int latencyMs);
     void processInputForTest (const float* const* in, int numChannels, int frames) { processInput (in, numChannels, frames); }
     void pumpForTest() { pump(); }
+    void monitorForTest (const float* const* in, int numIn, float* const* out, int numOut, int frames) { processMonitor (in, numIn, out, numOut, frames); }
 
 private:
     void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const*, int, int numSamples,
@@ -81,6 +91,7 @@ private:
 
     void reset (double deviceRate);
     void processInput (const float* const* in, int numChannels, int frames);
+    void processMonitor (const float* const* in, int numIn, float* const* out, int numOut, int frames);
     void writeFrames (const float* frame8, int count); // count trames identiques (silence) si frame8 == nullptr
     void pump();
 
@@ -100,6 +111,10 @@ private:
     juce::int64 skip = 0;                    // trames de sortie à écarter (rattrapage)
     double errSmooth = 0.0, corr = 0.0;
     std::atomic<float> peak { 0.0f };
+    std::atomic<bool> monitorOn { false };
+    std::atomic<int> monitorExtra { 0 };
+    std::vector<float> monitorLine;          // ligne de retard (trames de la carte son)
+    int monitorWrite = 0;
     std::atomic<double> driftPpm { 0.0 };
     std::atomic<juce::uint32> jumps { 0 };
 

@@ -42,7 +42,7 @@ Branche `mapa-0.3`, firmware 0.3.0, protocole v2 (`protocol/PROTOCOL.md`, spéci
 - **Spatialisation** (clic droit sur le fond du plan → nouvelle source) :
   - **Rendue** : le Mac calcule un fichier par oiseau (DBAP le long de la trajectoire), placé dans le montage ; la lecture reste locale, le plus sûr.
   - **Matrice** : le même fichier sur tous les oiseaux, les gains DBAP voyagent en direct (`/mapa/matrix`, 30 Hz).
-  - **Direct** : une entrée audio du Mac est diffusée en flux (IMA-ADPCM, UDP 9100, latence 150 ms), mixée par oiseau selon la position de la source ; clic droit sur la source → **Démarrer le direct**. macOS demande l’accès au micro.
+  - **Direct** : une entrée audio du Mac est diffusée en flux (IMA-ADPCM, UDP 9100, latence 150 ms), mixée par oiseau selon la position de la source ; clic droit sur la source → **Démarrer le direct**. macOS demande l’accès au micro. **Écoute en régie retardée** (même menu) : le direct sort aussi sur la carte son du Mac, retardé de 150 ms plus un décalage réglable, pour l’entendre en même temps que la salle (au casque).
 - **Simulateur et CLI v2** : `simulate N` parle le protocole v2 (voix, partitions, lecteurs, transport, HTTP) ; `transport`, `trig` et `push` pilotent un oiseau sans l’app.
 
 ## Mettre une carte en route

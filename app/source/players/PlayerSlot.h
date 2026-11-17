@@ -39,19 +39,19 @@ struct PlayerSlot
     /** Fichiers cités par la séquence (blocs Jouer et Choisir, imbriqués compris). */
     juce::StringArray sequenceFiles() const
     {
-        juce::StringArray out;
+        juce::StringArray found;
         std::function<void (const juce::var&)> walk = [&] (const juce::var& steps) {
             if (auto* a = steps.getArray())
                 for (const auto& st : *a)
                 {
-                    if (st.getProperty ("file", "").toString().isNotEmpty()) out.addIfNotAlreadyThere (st.getProperty ("file", "").toString());
+                    if (st.getProperty ("file", "").toString().isNotEmpty()) found.addIfNotAlreadyThere (st.getProperty ("file", "").toString());
                     if (auto* fs = st.getProperty ("files", {}).getArray())
-                        for (const auto& f : *fs) out.addIfNotAlreadyThere (f.toString());
+                        for (const auto& f : *fs) found.addIfNotAlreadyThere (f.toString());
                     walk (st.getProperty ("body", {}));
                 }
         };
         walk (sequence.getProperty ("steps", {}));
-        return out;
+        return found;
     }
 
     static const char* modeKey (int m)

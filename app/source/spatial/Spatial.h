@@ -58,6 +58,9 @@ class SpatialScene : public juce::ChangeBroadcaster
 public:
     std::vector<SpatialSource> sources;
     uint32_t nextId = 1;
+    /** Écoute en régie du direct, retardée de la latence du flux + monitorExtraMs (distance régie → oiseaux). */
+    bool monitor = false;
+    int monitorExtraMs = 0;
 
     SpatialSource* find (uint32_t id);
     /** Sources « Direct » dans l'ordre des voies de diffusion (au plus 8, les suivantes sont ignorées). */

@@ -130,6 +130,8 @@ juce::var SpatialScene::toVar() const
     auto* o = new juce::DynamicObject();
     o->setProperty ("sources", arr);
     o->setProperty ("nextId", (juce::int64) nextId);
+    o->setProperty ("monitor", monitor);
+    o->setProperty ("monitorExtraMs", monitorExtraMs);
     return juce::var (o);
 }
 
@@ -144,5 +146,7 @@ void SpatialScene::fromVar (const juce::var& v)
             maxId = juce::jmax (maxId, sources.back().id);
         }
     nextId = juce::jmax ((uint32_t) (juce::int64) v.getProperty ("nextId", 1), maxId + 1);
+    monitor = (bool) v.getProperty ("monitor", false);
+    monitorExtraMs = juce::jlimit (0, 500, (int) v.getProperty ("monitorExtraMs", 0));
     changed();
 }

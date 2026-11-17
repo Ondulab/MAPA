@@ -248,7 +248,11 @@ void PlanView::showSourceMenu (uint32_t id)
     m.addItem (4, "Rendre dans le montage (un fichier par oiseau)"_u8, src->mode == SpatialSource::Render);
     m.addItem (5, "Placer dans le montage (matrice, en direct)"_u8, src->mode == SpatialSource::Matrix);
     if (src->mode == SpatialSource::Live && ctx.stream != nullptr)
+    {
         m.addItem (7, ctx.stream->isRunning() ? "Arrêter le direct"_u8 : "Démarrer le direct (latence 150 ms)"_u8);
+        m.addItem (8, "Écoute en régie retardée (150 + "_u8 + juce::String (ctx.spatial->monitorExtraMs) + " ms)", true, ctx.spatial->monitor);
+        m.addItem (9, "Décalage de l'écoute en régie…"_u8);
+    }
     m.addSeparator();
     m.addItem (6, "Supprimer la source"_u8);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [this, id] (int r) {
@@ -261,6 +265,17 @@ void PlanView::showSourceMenu (uint32_t id)
         if (r == 5) SpatialActions::placeMatrix (ctx, *s);
         if (r == 6) ctx.spatial->remove (id);
         if (r == 7) toggleLive();
+        if (r == 8) { ctx.spatial->monitor = ! ctx.spatial->monitor; ctx.spatial->changed(); }
+        if (r == 9)
+            MapaDialog::input (this, "Écoute en régie"_u8,
+                               "Le direct sort aussi sur la carte son du Mac, retardé de 150 ms (latence du flux) plus ce décalage : "
+                               "le temps du son des oiseaux jusqu'à la régie (≈ 3 ms par mètre). 0 à 500 ms. "
+                               "Casque conseillé : sur des enceintes, un micro reprendrait sa propre sortie."_u8,
+                               "Décalage (ms)"_u8, juce::String (ctx.spatial->monitorExtraMs), "Appliquer", [this] (const juce::String& v) {
+                                   if (ctx.spatial == nullptr) return;
+                                   ctx.spatial->monitorExtraMs = juce::jlimit (0, 500, v.trim().getIntValue());
+                                   ctx.spatial->changed();
+                               });
         repaint();
     });
 }

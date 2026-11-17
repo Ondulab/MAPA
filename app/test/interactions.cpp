@@ -491,7 +491,20 @@ static void testStream()
     auto j=runStream(48000.0,0.0,4,2000000);
     require(j.st.jumps==1,"stream: stalled input caught up in one jump");
     for(size_t i=1;i<j.indexA.size();++i)require(j.indexA[i]==j.indexA[i-1]+MAPA_STREAM_FRAMES,"stream: indices stay contiguous after a jump");
-    std::cout<<"Stream: ADPCM packets dated +150 ms, drift "<<r.st.driftPpm<<" ppm followed, DBAP mix per bird, 44.1 kHz input, stall recovered"<<std::endl;
+    // écoute en régie : impulsion en entrée, ressort après 150 + 20 ms, seulement si activée
+    {
+        StreamSender tx;std::array<int,StreamSender::kSources> ch;ch.fill(-1);ch[0]=0;tx.setSourceChannels(ch);
+        tx.beginForTest(48000.0,150);
+        std::vector<float> inb(512),l(512),rr(512);const float* in[1]={inb.data()};float* out[2]={l.data(),rr.data()};
+        auto run=[&](bool on){tx.setMonitor(on,20);int found=-1;
+            for(int b=0;b<40;++b){std::fill(inb.begin(),inb.end(),0.0f);if(b==0)inb[10]=1.0f;tx.monitorForTest(in,1,out,2,512);
+                for(int i=0;i<512;++i)if(l[(size_t)i]!=0.0f){require(found<0&&rr[(size_t)i]==l[(size_t)i],"monitor: one impulse on both outputs");found=b*512+i;}}
+            return found;};
+        tx.setMonitor(true,20);require(tx.monitorDelayFrames()==8160,"monitor: 150 + 20 ms in frames");
+        require(run(true)==10+8160,"monitor: delayed by stream latency + offset");
+        require(run(false)<0,"monitor: silent when off");
+    }
+    std::cout<<"Stream: ADPCM packets dated +150 ms, drift "<<r.st.driftPpm<<" ppm followed, DBAP mix per bird, 44.1 kHz input, stall recovered, régie monitor delayed 170 ms"<<std::endl;
 }
 
 int main(int argc,char** argv)

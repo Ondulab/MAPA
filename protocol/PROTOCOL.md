@@ -176,6 +176,8 @@ Oiseau (`firmware/node/main/stream_rx.[ch]`, testé sur le Mac) :
 
 `GET /info` ajoute `"stream":{"active","packets","lost","late","resyncs","concealed"}`.
 
+Côté Mac, l'écoute en régie (option) sort la somme des entrées « Direct » sur la carte son, retardée de la latence du flux + un décalage de 0 à 500 ms (session : `spatial.monitor`, `spatial.monitorExtraMs`).
+
 ## Console USB (firmware 0.2.1+)
 
 UART0 via le pont USB-série de la carte, **115200 bauds, 8N1**, sans contrôle de flux. Le client n'actionne pas DTR/RTS et garde le port ouvert entre lecture et écriture. Un seul lecteur à la fois (app, CLI ou moniteur). Les commandes UTF-8 se terminent par LF ; CR est ignoré pour accepter CRLF. Maximum : 511 octets hors LF (`MAPA_USB_LINE_CAP = 512`). Une ligne trop longue ou contenant NUL est rejetée entièrement jusqu'au LF, sans exécuter sa fin.
