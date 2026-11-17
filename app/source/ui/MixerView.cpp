@@ -2,70 +2,105 @@
 #include "core/Text.h"
 
 #include "ui/MapaTheme.h"
+#include "nodes/FxSummary.h"
+#include "midi/MidiScope.h"
+#include "ui/NodeMenu.h"
+#include "ui/EmptyState.h"
+#include "mapa_protocol.h"
 
 using namespace MapaTheme;
-
-namespace
-{
-constexpr int kStripW = 96;
-}
 
 MixerStrip::MixerStrip (AppContext& c, const juce::String& m) : mac (m), ctx (c)
 {
     fader.setNormalisableRange (faderRange());
     fader.setDoubleClickReturnValue (true, 0.0);
+    fader.setSliderSnapsToMousePosition (false); // glisser relatif : un clic ne fait jamais sauter le niveau
+    fader.setScrollWheelEnabled (true);
     fader.onValueChange = [this] { ctx.nodes.setGainDb (mac, (float) fader.getValue(), AppContext::kGainRampMs); };
-    fader.addMouseListener (this, false);
+    fader.setTooltip ("Gain · double-clic : 0 dB · clic droit : MIDI"_u8);
+    fader.bind (ctx.midi, { MidiLearn::Target::NodeGain, mac });
     addAndMakeVisible (fader);
 
     muteButton.setClickingTogglesState (true);
     soloButton.setClickingTogglesState (true);
+    muteButton.bind (ctx.midi, { MidiLearn::Target::NodeMute, mac });
+    soloButton.bind (ctx.midi, { MidiLearn::Target::NodeSolo, mac });
     muteButton.setColour (juce::TextButton::buttonOnColourId, kRed);
     soloButton.setColour (juce::TextButton::buttonOnColourId, kAmber);
     muteButton.onClick = [this] { ctx.nodes.setMute (mac, muteButton.getToggleState()); };
     soloButton.onClick = [this] { ctx.nodes.setSolo (mac, soloButton.getToggleState()); };
-    identButton.onClick = [this] { ctx.nodes.identify (mac, 3000); };
-    identButton.setTooltip ("Identifier : LED + bip sur le nœud"_u8);
-    for (auto* b : { &muteButton, &soloButton, &identButton })
+    for (auto* b : { &muteButton, &soloButton }) addAndMakeVisible (b);
+
+    for (int i = 0; i < FxSummary::kColumns; ++i)
+    {
+        auto& b = fxButtons[(size_t) i];
+        b.setButtonText (FxSummary::columnTag (i));
+        b.bind (ctx.midi, { MidiLearn::Target::FxToggle, mac, FxSummary::columnToggle[i] });
+        b.onClick = [this, i] { toggleModule (i); };
         addAndMakeVisible (b);
+    }
+    addMouseListener (&selectOnTouch, true);
 }
 
-MixerStrip::~MixerStrip() { fader.removeMouseListener (this); }
+MixerStrip::~MixerStrip() { removeMouseListener (&selectOnTouch); }
+
+void MixerStrip::toggleModule (int column)
+{
+    auto c = info.fx;
+    const int id = FxSummary::columnToggle[column];
+    const bool wantOn = ! FxSummary::columnOn (c, column);
+    if (wantOn && ! MidiScope::toggleAllowed (info, online, id)) return;
+    FxParameters::set (c, id, wantOn ? 1 : 0, info.lastHpfHz, info.lastLpfHz);
+    c.modules = MAPA_FX_ALL;
+    ctx.nodes.setFx (mac, c);
+}
 
 void MixerStrip::update (const NodeInfo& n, bool isOnline)
 {
     info = n;
     online = isOnline;
+    const auto name = n.displayName();
+    fader.setScopeName (name); muteButton.setScopeName (name); soloButton.setScopeName (name);
+    for (auto& b : fxButtons) b.setScopeName (name);
     if (! fader.isMouseButtonDown())
         fader.setValue (n.gainDb, juce::dontSendNotification);
     muteButton.setToggleState (n.mute, juce::dontSendNotification);
     soloButton.setToggleState (n.solo, juce::dontSendNotification);
     midiDesc = ctx.midi.describe ({ MidiLearn::Target::NodeGain, mac });
     fader.setColour (juce::Slider::thumbColourId, online ? kHandle : kTextMuted);
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    fxState = FxStatus::of (n, now, ctx.nodes.timeoutMs());
+    reductionDb = fxState.kind == FxStatus::Confirmed ? fxState.reductionDb : 0.0f;
+    reductionPeakDb = reductionPeak.update (reductionDb, now);
+    // pastilles : lime = actif et entendu, liseré lime estompé = actif mais chaîne contournée, gris = OFF
+    const bool live = online && n.fxProtocol == MAPA_FX_PROTOCOL_VERSION;
+    for (int i = 0; i < FxSummary::kColumns; ++i)
+    {
+        auto& b = fxButtons[(size_t) i];
+        const bool on = FxSummary::columnOn (n.fx, i), heard = on && n.fx.enabled;
+        const bool available = FxSummary::moduleAvailable (n, online, FxSummary::columnModule[i]);
+        b.setEnabled (available);
+        b.setColour (juce::TextButton::buttonColourId, heard ? kHandle.withAlpha (live ? .30f : .15f) : kPanel);
+        b.setColour (juce::TextButton::textColourOffId, heard ? (live ? kHandle : kTextMuted) : on ? kHandle.withAlpha (.5f) : kHint);
+        b.setTooltip (FxSummary::name (FxSummary::columnModule[i]) + (! available ? " : indisponible sur cet oiseau"_u8
+                                                                       : (on ? (n.fx.enabled ? " ON"_u8 : " ON, chaîne contournée"_u8) : " OFF"_u8) + " · clic : basculer · clic droit : MIDI"_u8));
+    }
     repaint();
 }
 
 void MixerStrip::paint (juce::Graphics& g)
 {
     const bool sel = ctx.selectedMac == mac;
-    const auto learning = ctx.midi.learningTarget();
-    const bool learningThis = learning && learning->kind == MidiLearn::Target::NodeGain && learning->mac == mac;
-
-    g.setColour (sel ? kPanel.brighter (0.06f) : kPanel);
+    g.setColour (sel ? kPanel.brighter (0.08f) : kPanel);
     g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 4.0f);
-    if (learningThis)
-    {
-        g.setColour (kMidi);
-        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 4.0f, 2.0f);
-    }
 
     // titre coloré
     g.setColour (info.colour.withAlpha (online ? 1.0f : 0.35f));
     auto title = titleArea;
-    g.fillRect (title.removeFromTop (3).withTrimmedLeft (4).withTrimmedRight (4));
-    g.setColour (online ? kText : kTextMuted);
-    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-    g.drawFittedText (info.displayName(), title, juce::Justification::centred, 1);
+    g.fillRect (title.removeFromTop (3));
+    g.setColour (sel ? kHandle : online ? kText : kTextMuted);
+    g.setFont (juce::FontOptions (kFontSmall, juce::Font::bold));
+    g.drawFittedText (info.displayName(), title, juce::Justification::centred, 2, 0.8f);
 
     // vumètre (peak + rms)
     auto m = meterArea.toFloat();
@@ -83,53 +118,71 @@ void MixerStrip::paint (juce::Graphics& g)
         g.fillRect (m.withTop (toY (info.peak)).withHeight (2.0f));
     }
 
-    g.setFont (juce::FontOptions (11.0f));
+    g.setFont (juce::FontOptions (kFontSmall));
     g.setColour (kText);
-    g.drawText (formatDb ((float) fader.getValue()) + " dB", dbArea, juce::Justification::centred);
+    g.drawText (formatDb ((float) fader.getValue()), dbArea, juce::Justification::centred);
 
-    g.setColour (midiDesc.isNotEmpty() || learningThis ? kMidi : kHint);
-    g.setFont (juce::FontOptions (10.0f));
-    auto s = statusArea;
-    g.drawText (learningThis ? juce::String ("learn…"_u8) : (midiDesc.isNotEmpty() ? midiDesc : juce::String ("MIDI -")),
-                s.removeFromTop (13), juce::Justification::centred);
-    g.setColour (kTextMuted);
-    g.drawText (online ? juce::String (info.rssi) + " dBm · "_u8 + juce::String (info.rttUs / 1000.0, 1) + " ms"
-                       : juce::String ("hors ligne"),
-                s.removeFromTop (13), juce::Justification::centred);
+    // réduction du limiteur : barre ambre → rouge, trait = maximum sur 2 s
+    if (online && info.fxProtocol == MAPA_FX_PROTOCOL_VERSION && fxState.limiterActive)
+    {
+        auto bar = reductionArea.toFloat();
+        g.setColour (kSurface);
+        g.fillRoundedRectangle (bar, 2.0f);
+        const float scale = 12.0f;
+        g.setColour (kAmber.interpolatedWith (kRed, juce::jlimit (0.0f, 1.0f, reductionDb / scale)));
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, reductionDb / scale)), 2.0f);
+        if (reductionPeakDb > 0.05f)
+        {
+            g.setColour (kHandleHot);
+            g.fillRect (bar.getX() + bar.getWidth() * juce::jlimit (0.0f, 1.0f, reductionPeakDb / scale) - 1.0f, bar.getY() - 1.0f, 2.0f, bar.getHeight() + 2.0f);
+        }
+    }
+
+    const auto learning = ctx.midi.learningTarget();
+    const bool learningThis = learning && learning->kind == MidiLearn::Target::NodeGain && learning->mac == mac;
+    g.setColour (! online ? kTextMuted : midiDesc.isNotEmpty() || learningThis ? kMidi : kHint);
+    g.drawFittedText (! online ? juce::String ("hors ligne") : learningThis ? juce::String ("learn…"_u8) : midiDesc.isNotEmpty() ? midiDesc : juce::String ("MIDI -"),
+                      statusArea, juce::Justification::centred, 1, 0.8f);
+}
+
+void MixerStrip::paintOverChildren (juce::Graphics& g)
+{
+    // sélection : cadre lime franc, lisible de loin (le panneau Effets en dessous montre cette tranche)
+    if (ctx.selectedMac == mac)
+    {
+        g.setColour (kHandle);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.5f), 5.0f, 2.0f);
+    }
 }
 
 void MixerStrip::resized()
 {
     auto r = getLocalBounds().reduced (6, 6);
-    titleArea = r.removeFromTop (22);
-    statusArea = r.removeFromBottom (28);
+    titleArea = r.removeFromTop (30);
+    statusArea = r.removeFromBottom (14);
     auto buttons = r.removeFromBottom (24);
-    const int bw = buttons.getWidth() / 3;
-    muteButton.setBounds (buttons.removeFromLeft (bw).reduced (1));
-    soloButton.setBounds (buttons.removeFromLeft (bw).reduced (1));
-    identButton.setBounds (buttons.reduced (1));
+    muteButton.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (1));
+    soloButton.setBounds (buttons.reduced (1));
+    r.removeFromBottom (3);
+    reductionArea = r.removeFromBottom (4);
+    r.removeFromBottom (3);
+    auto fxRow2 = r.removeFromBottom (18), fxRow1 = r.removeFromBottom (18);
+    for (int i = 0; i < FxSummary::kColumns; ++i)
+    {
+        auto& row = i < 2 ? fxRow1 : fxRow2;
+        fxButtons[(size_t) i].setBounds ((i % 2 == 0 ? row.removeFromLeft (row.getWidth() / 2) : row).reduced (1));
+    }
     r.removeFromBottom (4);
     dbArea = r.removeFromBottom (16);
-    meterArea = r.removeFromRight (10).reduced (0, 8);
+    meterArea = r.removeFromRight (8).reduced (0, 2);
     r.removeFromRight (4);
     fader.setBounds (r);
 }
 
 void MixerStrip::mouseDown (const juce::MouseEvent& e)
 {
-    ctx.selectedMac = mac;
-    if (! e.mods.isPopupMenu())
-        return;
-    const MidiLearn::Target t { MidiLearn::Target::NodeGain, mac };
-    juce::PopupMenu menu;
-    menu.addItem (1, "MIDI learn");
-    menu.addItem (2, "Effacer le MIDI", midiDesc.isNotEmpty());
-    menu.addItem (3, "Annuler le learn", ctx.midi.learningTarget().has_value());
-    menu.showMenuAsync (juce::PopupMenu::Options(), [this, t] (int r) {
-        if (r == 1) ctx.midi.startLearn (t);
-        if (r == 2) ctx.midi.clear (t);
-        if (r == 3) ctx.midi.cancelLearn();
-    });
+    if (e.mods.isPopupMenu())
+        NodeMenu::show (ctx, info, this);
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +191,8 @@ MixerView::MixerView (AppContext& c) : ctx (c)
     viewport.setViewedComponent (&content, false);
     viewport.setScrollBarsShown (false, true);
     addAndMakeVisible (viewport);
+    fx.onExpandedChange = [this] { resized(); };
+    addAndMakeVisible (fx);
     startTimerHz (20);
 }
 
@@ -160,23 +215,28 @@ void MixerView::timerCallback()
     const double now = juce::Time::getMillisecondCounterHiRes();
     for (size_t i = 0; i < snap.size(); ++i)
         strips[i]->update (snap[i], snap[i].isOnline (now, ctx.nodes.timeoutMs()));
+    // la tranche sélectionnée (par le plan, l'onglet Oiseaux ou le MIDI) reste visible
+    if (ctx.selectedMac != lastSelected)
+    {
+        lastSelected = ctx.selectedMac;
+        for (auto& s : strips)
+            if (s->mac == lastSelected && ! viewport.getViewArea().contains (s->getBounds()))
+                viewport.setViewPosition (juce::jmax (0, s->getX() - viewport.getWidth() / 2), 0);
+    }
 }
 
 void MixerView::paint (juce::Graphics& g)
 {
     g.fillAll (kBg);
     if (strips.empty())
-    {
-        g.setColour (kTextMuted);
-        g.setFont (juce::FontOptions (14.0f));
-        g.drawText (juce::CharPointer_UTF8 ("Aucun nœud : le mixer se remplit à la découverte."), getLocalBounds(),
-                    juce::Justification::centred);
-    }
+        EmptyState::draw (g, viewport.getBounds(), "Aucun oiseau"_u8, "Allumez un oiseau sur le réseau Wi-Fi : il apparaît ici."_u8);
 }
 
 void MixerView::resized()
 {
-    viewport.setBounds (getLocalBounds().reduced (8));
+    auto r = getLocalBounds();
+    fx.setBounds (r.removeFromBottom (juce::jmin (fx.preferredHeight(), r.getHeight() - 220)));
+    viewport.setBounds (r.reduced (8));
     const int h = viewport.getHeight() - viewport.getScrollBarThickness();
     content.setSize (juce::jmax (viewport.getWidth(), (int) strips.size() * kStripW), h);
     for (size_t i = 0; i < strips.size(); ++i)

@@ -3,6 +3,9 @@
 
 #include "ui/MapaTheme.h"
 #include "ui/NodeMenu.h"
+#include "ui/EmptyState.h"
+#include "ui/MapaDialog.h"
+#include "nodes/FxStatus.h"
 
 using namespace MapaTheme;
 
@@ -62,9 +65,9 @@ void PlanView::paint (juce::Graphics& g)
     g.drawRect (r, 1.0f);
 
     g.setColour (kHint);
-    g.setFont (juce::FontOptions (11.0f));
-    g.drawText (juce::String (ctx.room.widthM, 0) + " m x " + juce::String (ctx.room.heightM, 0)
-                    + " m  ·  grille 1 m  ·  glisser : déplacer  ·  double-clic : identifier (LED + arpège)  ·  molette : gain  ·  clic droit : menu"_u8,
+    g.setFont (juce::FontOptions (kFontSmall));
+    g.drawText (juce::String (ctx.room.widthM, 0) + " × "_u8 + juce::String (ctx.room.heightM, 0)
+                    + " m · glisser pour déplacer, double-clic pour identifier, clic droit pour le menu"_u8,
                 r.withY (r.getBottom() + 4).withHeight (16).toNearestInt(), juce::Justification::centredLeft);
 
     const double now = juce::Time::getMillisecondCounterHiRes();
@@ -127,6 +130,16 @@ void PlanView::paint (juce::Graphics& g)
             g.setColour (kHandle.withAlpha (0.5f));
             g.drawEllipse (body.expanded (5.0f), 1.0f);
         }
+        // limiteur qui travaille (plus de 3 dB) : anneau ambre, lisible de loin
+        if (online)
+        {
+            const auto fx = FxStatus::of (n, now, ctx.nodes.timeoutMs());
+            if (fx.kind == FxStatus::Confirmed && fx.reductionDb > 3.0f)
+            {
+                g.setColour (kAmber.interpolatedWith (kRed, juce::jlimit (0.0f, 1.0f, (fx.reductionDb - 3.0f) / 9.0f)));
+                g.drawEllipse (body.expanded (9.0f), 2.5f);
+            }
+        }
 
         if (n.state == 2) // playing : petit triangle
         {
@@ -141,11 +154,11 @@ void PlanView::paint (juce::Graphics& g)
             g.fillEllipse (juce::Rectangle<float> (7, 7).withCentre (p));
         }
 
-        g.setColour (online ? kText : kTextMuted);
-        g.setFont (juce::FontOptions (12.0f, sel ? juce::Font::bold : juce::Font::plain));
+        g.setColour (sel ? kHandle : online ? kText : kTextMuted);
+        g.setFont (juce::FontOptions (kFontLabel, sel ? juce::Font::bold : juce::Font::plain));
         g.drawText (n.displayName(), juce::Rectangle<float> (140, 16).withCentre (p.translated (0, kNodeRadius + 11)),
                     juce::Justification::centred);
-        g.setFont (juce::FontOptions (10.0f));
+        g.setFont (juce::FontOptions (kFontSmall));
         g.setColour (kTextMuted);
         g.drawText (online ? formatDb (n.mute ? -60.0f : n.gainDb) + " dB" : juce::String ("hors ligne"),
                     juce::Rectangle<float> (140, 14).withCentre (p.translated (0, kNodeRadius + 25)),
@@ -153,13 +166,7 @@ void PlanView::paint (juce::Graphics& g)
     }
 
     if (snap.empty())
-    {
-        g.setColour (kTextMuted);
-        g.setFont (juce::FontOptions (15.0f));
-        g.drawText ("Aucun nœud. Allumez une carte MAPA sur le réseau, ou lancez\n"
-                    "tools/mapa_cli.py simulate 6   pour tester sans matériel."_u8,
-                    r.toNearestInt(), juce::Justification::centred);
-    }
+        EmptyState::draw (g, r.toNearestInt(), "Aucun oiseau"_u8, "Allumez un oiseau sur le réseau Wi-Fi : il apparaît ici."_u8);
 }
 
 void PlanView::mouseDown (const juce::MouseEvent& e)
@@ -167,7 +174,10 @@ void PlanView::mouseDown (const juce::MouseEvent& e)
     const auto mac = nodeAt (e.position);
     ctx.selectedMac = mac;
     if (mac.isEmpty())
+    {
+        if (e.mods.isPopupMenu()) showRoomMenu();
         return;
+    }
     if (e.mods.isPopupMenu())
     {
         showNodeMenu (mac);
@@ -216,33 +226,33 @@ void PlanView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheel
 
 void PlanView::showNodeMenu (const juce::String& mac)
 {
-    const MidiLearn::Target t { MidiLearn::Target::NodeGain, mac };
-    const auto midiDesc = ctx.midi.describe (t);
-    juce::PopupMenu m;
-    NodeInfo info;
     for (auto& n : snap)
         if (n.mac == mac)
-            info = n;
-    m.addItem (1, "Identifier (LED + arpège)"_u8);
-    m.addItem (2, juce::CharPointer_UTF8 ("Renommer…"));
-    juce::PopupMenu colours;
-    for (int i = 0; i < 12; ++i)
-        colours.addColouredItem (100 + i, "Couleur " + juce::String (i + 1), nodePalette (i));
-    m.addSubMenu ("Couleur", colours);
-    m.addSubMenu ("Sortie audio", NodeMenu::audioOutMenu (info));
-    m.addSubMenu ("Diagnostic audio", NodeMenu::diagMenu());
-    m.addSeparator();
-    m.addItem (3, "MIDI learn (fader)" + (midiDesc.isNotEmpty() ? "  [" + midiDesc + "]" : juce::String()));
-    m.addItem (4, "Effacer le MIDI", midiDesc.isNotEmpty());
-    m.addSeparator();
-    m.addItem (5, juce::CharPointer_UTF8 ("Oublier ce nœud"));
-    m.showMenuAsync (juce::PopupMenu::Options(), [this, mac, t, info] (int r) {
-        if (NodeMenu::handle (ctx, info, r)) return;
-        if (r == 1) ctx.nodes.identify (mac, 3000);
-        if (r == 2 && onRenameRequest) onRenameRequest (mac);
-        if (r == 3) ctx.midi.startLearn (t);
-        if (r == 4) ctx.midi.clear (t);
-        if (r == 5) ctx.nodes.forgetNode (mac);
-        if (r >= 100 && r < 112) ctx.nodes.setColour (mac, nodePalette (r - 100));
+            NodeMenu::show (ctx, n, this);
+}
+
+/** Clic droit sur le fond : dimensions de la salle (enregistrées dans la session). */
+void PlanView::showRoomMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Dimensions de la salle…"_u8);
+    m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r) {
+        if (r != 1) return;
+        auto& d = MapaDialog::create (this, "Dimensions de la salle"_u8, "En mètres ; la grille reste de 1 m."_u8);
+        d.addTextEditor ("w", juce::String (ctx.room.widthM, 1), "Largeur (m)");
+        d.addTextEditor ("h", juce::String (ctx.room.heightM, 1), "Profondeur (m)");
+        d.addButton ("Appliquer", 1, true);
+        d.addButton ("Annuler", 0);
+        d.onResult = [this] (MapaDialog& dlg, int res) {
+            if (res != 1) return;
+            const float w = dlg.textEditorContents ("w").replaceCharacter (',', '.').getFloatValue();
+            const float h = dlg.textEditorContents ("h").replaceCharacter (',', '.').getFloatValue();
+            if (w < 2.0f || w > 200.0f || h < 2.0f || h > 200.0f) return;
+            ctx.room.widthM = w;
+            ctx.room.heightM = h;
+            ctx.nodes.markDirty();
+            repaint();
+        };
+        d.show();
     });
 }

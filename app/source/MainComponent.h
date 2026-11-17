@@ -7,12 +7,15 @@
 #include "nodes/NodeManager.h"
 #include "project/ProjectStore.h"
 #include "ui/CuesView.h"
-#include "ui/FilesView.h"
 #include "ui/HeaderBar.h"
 #include "ui/MapaTheme.h"
+#include "ui/MapaDialog.h"
+#include "ui/LogStrip.h"
 #include "ui/MixerView.h"
 #include "ui/NodesView.h"
 #include "ui/PlanView.h"
+#include "ui/MasterStrip.h"
+#include "midi/MidiScope.h"
 
 class MainComponent : public juce::Component, private juce::Timer
 {
@@ -24,12 +27,28 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
 
-    void saveSession();
+    bool saveSession();
+    /** Quitter : demande confirmation si une lecture est en cours, puis appelle `quit`. */
+    void requestQuit (std::function<void()> quit);
 
 private:
     void timerCallback() override;
     void requestRename (const juce::String& mac);
     void handleMidi (const MidiLearn::Target& t, float norm);
+    void selectRelative (int delta);
+    void showSessionMenu (juce::Button& anchor);
+    void chooseSession (bool saveAs, bool createNew = false);
+    void showMidiMenu (juce::Button& anchor);
+    void showHelpMenu (juce::Button& anchor);
+    void showShortcutsHelp();
+    void showMidiHelp();
+    void showInfo (const juce::String&, const juce::String&);
+    // affectation guidée : on actionne les contrôles du contrôleur dans l'ordre, chacun pilote ensuite l'oiseau sélectionné
+    void startGuidedLearn();
+    void guidedLearnStep (int index);
+    void stopGuidedLearn (bool finished);
+    std::vector<std::pair<MidiLearn::Target, juce::String>> guidedSteps;
+    int guidedIndex = -1;
 
     MapaTheme::LookAndFeel lnf;
     NodeManager nodes;
@@ -37,15 +56,24 @@ private:
     RoomSettings room;
     FileSyncService files { nodes };
     CueList cues { nodes };
-    AppContext ctx { nodes, midi, room, files, cues, {} };
+    AppContext ctx { nodes, midi, room, files, cues };
 
     HeaderBar header { ctx };
+    MasterStrip master { ctx };
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
     juce::TextEditor logView;
-    juce::TooltipWindow tooltips { this, 600 };
+    LogStrip logStrip;
+    juce::TooltipWindow tooltips { nullptr, 600 }; // au niveau du bureau : visible aussi au-dessus des boîtes de dialogue
 
     int autosaveTicks = 0;
-    std::unique_ptr<juce::AlertWindow> renameDialog;
+    MidiScope::SoftTakeover takeover;
+    MixerView* mixer = nullptr; // possédé par les onglets ; le panneau Effets vit sous les tranches
+    void storeEffectsPanelState();
+    void restoreEffectsPanelState();
+    std::unique_ptr<juce::FileChooser> sessionChooser;
+    juce::File currentSession;
+    bool showLog = false; // journal replié par défaut : une ligne, clic pour ouvrir
+    bool saveFailed = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

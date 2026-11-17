@@ -1,25 +1,42 @@
 #include "ui/NodesView.h"
+#include "core/Format.h"
 #include "core/Text.h"
+#include "files/HttpClient.h"
 
+#include "ui/EmptyState.h"
+#include "ui/MapaDialog.h"
 #include "ui/MapaTheme.h"
 #include "ui/NodeMenu.h"
+#include "ui/UsbPanel.h"
 
 using namespace MapaTheme;
+using FS = FileSyncService;
 
 namespace
 {
-enum Col { cName = 1, cMac, cIp, cFw, cState, cRssi, cOffset, cRtt, cCodec, cPsram, cSd, cFile, cSeen };
+// l'essentiel d'abord (préparer le concert), le diagnostic derrière « Détails techniques »
+enum Col { cName = 1, cState, cFile, cLoop, cOnSd, cTransfer, cSd, cFw, cIp, cRssi, cRtt, cOffset, cCodec, cPsram, cMac, cSeen };
+constexpr int kDetailCols[] { cIp, cRssi, cRtt, cOffset, cCodec, cPsram, cMac, cSeen };
 
 juce::String stateName (int s)
 {
     switch (s)
     {
         case 0: return "repos";
-        case 1: return juce::CharPointer_UTF8 ("armé");
+        case 1: return "armé"_u8;
         case 2: return "lecture";
-        case 3: return "ERREUR";
+        case 3: return "erreur";
         default: return "?";
     }
+}
+
+/** firmware/node/build du dépôt, retrouvé depuis l'emplacement de l'app. */
+juce::File repoBuildDir()
+{
+    auto start = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
+    for (int i = 0; i < 5; ++i) // MAPA Master.app → Release → artefacts → build → app → dépôt
+        start = start.getParentDirectory();
+    return start.getChildFile ("firmware/node/build");
 }
 
 juce::String codecName (int c)
@@ -33,66 +50,198 @@ juce::String codecName (int c)
 }
 } // namespace
 
+// --- bibliothèque de la session ---------------------------------------------------------------
+class NodesView::LibraryModel : public juce::TableListBoxModel
+{
+public:
+    explicit LibraryModel (AppContext& c) : ctx (c) {}
+    std::vector<FS::LibraryItem> items;
+
+    int getNumRows() override { return (int) items.size(); }
+    void paintRowBackground (juce::Graphics& g, int row, int, int, bool sel) override
+    {
+        g.fillAll (sel ? kHandle.withAlpha (0.12f) : (row % 2 ? kBg : kPanel.withAlpha (0.5f)));
+    }
+    void paintCell (juce::Graphics& g, int row, int col, int w, int h, bool) override
+    {
+        if (row >= (int) items.size()) return;
+        const auto& it = items[(size_t) row];
+        g.setColour (it.file.existsAsFile() ? (it.valid ? kText : kAmber) : kRed);
+        g.setFont (juce::FontOptions (kFontLabel));
+        const juce::String s = col == 1 ? it.name : col == 2 ? it.format : Format::bytes (it.size);
+        g.drawText (it.file.existsAsFile() || col != 1 ? s : s + " (introuvable)", 6, 0, w - 10, h, juce::Justification::centredLeft, true);
+    }
+    juce::String getCellTooltip (int row, int) override { return row < (int) items.size() ? items[(size_t) row].file.getFullPathName() : juce::String(); }
+    void deleteKeyPressed (int row) override
+    {
+        if (row < (int) items.size()) { ctx.files.removeFromLibrary (items[(size_t) row].name); ctx.nodes.markDirty(); }
+    }
+
+private:
+    AppContext& ctx;
+};
+
+// --- vue ----------------------------------------------------------------------------------------
 NodesView::NodesView (AppContext& c) : ctx (c)
 {
     table.setModel (this);
-    table.setRowHeight (24);
+    table.setRowHeight (kRowH);
     auto& h = table.getHeader();
-    h.addColumn ("Nom", cName, 130);
-    h.addColumn ("MAC", cMac, 130);
+    h.addColumn ("Oiseau", cName, 140);
+    h.addColumn ("État"_u8, cState, 80);
+    h.addColumn ("Fichier affecté"_u8, cFile, 200);
+    h.addColumn ("Boucle", cLoop, 56, 56, 56);
+    h.addColumn ("Sur la SD", cOnSd, 140);
+    h.addColumn ("Transfert", cTransfer, 160);
+    h.addColumn ("SD libre", cSd, 80);
+    h.addColumn ("Firmware", cFw, 120);
     h.addColumn ("IP", cIp, 140);
-    h.addColumn ("Firmware", cFw, 110);
-    h.addColumn (juce::CharPointer_UTF8 ("État"), cState, 70);
     h.addColumn ("RSSI", cRssi, 60);
-    h.addColumn ("Offset (ms)", cOffset, 110);
-    h.addColumn ("RTT (ms)", cRtt, 70);
+    h.addColumn ("RTT (ms)", cRtt, 75);
+    h.addColumn ("Décalage (ms)"_u8, cOffset, 110);
     h.addColumn ("Codec", cCodec, 70);
     h.addColumn ("PSRAM", cPsram, 70);
-    h.addColumn ("SD libre", cSd, 80);
-    h.addColumn ("Fichier", cFile, 170);
+    h.addColumn ("MAC", cMac, 135);
     h.addColumn ("Vu il y a", cSeen, 80);
     addAndMakeVisible (table);
+    showDetails (false);
 
-    identifyButton.onClick = [this] { if (ctx.selectedMac.isNotEmpty()) ctx.nodes.identify (ctx.selectedMac, 3000); };
-    renameButton.onClick = [this] { if (ctx.selectedMac.isNotEmpty() && onRenameRequest) onRenameRequest (ctx.selectedMac); };
-    forgetButton.onClick = [this] { if (ctx.selectedMac.isNotEmpty()) ctx.nodes.forgetNode (ctx.selectedMac); };
+    libModel = std::make_unique<LibraryModel> (ctx);
+    libTable.setModel (libModel.get());
+    libTable.setRowHeight (24);
+    libTable.getHeader().addColumn ("Fichier", 1, 170);
+    libTable.getHeader().addColumn ("Format", 2, 120);
+    libTable.getHeader().addColumn ("Taille", 3, 70);
+    libTable.setMultipleSelectionEnabled (true);
+    libTable.getHeader().setStretchToFitActive (true);
+    addAndMakeVisible (libTable);
+
+    for (auto* l : { &libTitle, &birdsTitle })
+    {
+        l->setFont (juce::FontOptions (kFontLabel, juce::Font::bold));
+        l->setColour (juce::Label::textColourId, kText);
+        addAndMakeVisible (l);
+    }
+    libTitle.setText ("Bibliothèque de la session"_u8, juce::dontSendNotification);
+    birdsTitle.setText ("Oiseaux"_u8, juce::dontSendNotification);
+
+    addButton.onClick = [this] { chooseFiles(); };
+    removeButton.onClick = [this] {
+        const auto rows = libTable.getSelectedRows();
+        juce::StringArray names;
+        for (int i = 0; i < rows.size(); ++i)
+            if (rows[i] < (int) libModel->items.size()) names.add (libModel->items[(size_t) rows[i]].name);
+        for (auto& n : names) ctx.files.removeFromLibrary (n);
+        ctx.nodes.markDirty();
+    };
+    syncButton.setColour (juce::TextButton::buttonColourId, kCyan.withAlpha (0.2f));
+    syncButton.setTooltip ("Envoie à chaque oiseau son fichier affecté, seulement s’il manque ou a changé"_u8);
+    syncButton.onClick = [this] { ctx.files.syncAll(); };
+    cancelButton.onClick = [this] { ctx.files.cancelAll(); };
+    detailsButton.setTooltip ("Afficher l’adresse, la qualité du lien et le matériel de chaque oiseau"_u8);
+    detailsButton.onClick = [this] { showDetails (detailsButton.getToggleState()); };
+
+    identifyButton.onClick = [this] { if (auto n = selected()) ctx.nodes.identify (n->mac, 3000); };
+    renameButton.onClick = [this] { if (auto n = selected()) if (ctx.onRenameRequest) ctx.onRenameRequest (n->mac); };
+    forgetButton.onClick = [this] { if (auto n = selected()) NodeMenu::handle (ctx, *n, NodeMenu::kForget, this); };
+    identifyButton.setTooltip ("LED et arpège sur l’oiseau sélectionné"_u8);
     firmwareButton.setButtonText ("Mettre à jour le firmware…"_u8);
-    firmwareButton.setTooltip ("Envoie un firmware (build/mapa_node.bin) à tous les nœuds en ligne, qui redémarrent ensuite"_u8);
+    firmwareButton.setTooltip ("Envoie un firmware à tous les oiseaux en ligne, qui redémarrent ensuite"_u8);
     firmwareButton.onClick = [this] { chooseFirmware(); };
-    for (auto* b : { &identifyButton, &renameButton, &forgetButton, &firmwareButton })
+    wifiButton.setButtonText ("Réseau Wi-Fi…"_u8);
+    wifiButton.setTooltip ("Change le réseau Wi-Fi d’un oiseau ou de tous les oiseaux en ligne"_u8);
+    wifiButton.onClick = [this] { configureWifi(); };
+    usbButton.setButtonText ("Flasher par USB…"_u8);
+    usbButton.setTooltip ("Installe le firmware et règle le Wi-Fi d’un oiseau branché en USB"_u8);
+    usbButton.onClick = [this] { flashUsb(); };
+    for (auto* b : { &addButton, &removeButton, &syncButton, &cancelButton, &identifyButton, &renameButton, &forgetButton, &firmwareButton, &wifiButton, &usbButton })
         addAndMakeVisible (b);
+    addAndMakeVisible (detailsButton);
 
-    hint.setText (juce::CharPointer_UTF8 ("Offset = horloge maître − horloge nœud, estimé par le nœud (synchro type NTP, RTT minimal). "
-                                          "Double-clic : renommer."),
-                  juce::dontSendNotification);
+    hint.setText ("Glissez des WAV (48 kHz, 16 ou 24 bits) dans la bibliothèque · double-clic sur un nom : renommer · sur l’état SD : synchroniser cet oiseau"_u8, juce::dontSendNotification);
     hint.setColour (juce::Label::textColourId, kHint);
-    hint.setFont (juce::FontOptions (11.0f));
+    hint.setFont (juce::FontOptions (kFontSmall));
     addAndMakeVisible (hint);
     startTimerHz (4);
+}
+
+NodesView::~NodesView()
+{
+    table.setModel (nullptr);
+    libTable.setModel (nullptr);
+}
+
+void NodesView::showDetails (bool show)
+{
+    for (int id : kDetailCols) table.getHeader().setColumnVisible (id, show);
+    table.getHeader().setStretchToFitActive (! show); // sans détails, tout tient dans la largeur ; avec, défilement horizontal
+    if (! show) table.getHeader().resizeAllColumnsToFit (table.getVisibleContentWidth());
+}
+
+std::optional<NodeInfo> NodesView::selected() const
+{
+    for (const auto& n : snap)
+        if (n.mac == ctx.selectedMac)
+            return n;
+    return std::nullopt;
 }
 
 void NodesView::timerCallback()
 {
     snap = ctx.nodes.snapshot();
+    libModel->items = ctx.files.library();
     table.updateContent();
+    libTable.updateContent();
     for (int i = 0; i < (int) snap.size(); ++i)
         if (snap[(size_t) i].mac == ctx.selectedMac && ! table.isRowSelected (i))
             table.selectRow (i, false, true);
+    const bool any = selected().has_value();
+    for (auto* b : { &identifyButton, &renameButton, &forgetButton }) b->setEnabled (any);
+    cancelButton.setEnabled (ctx.files.isBusy());
     table.repaint();
+    libTable.repaint();
 }
 
 void NodesView::paint (juce::Graphics& g) { g.fillAll (kBg); }
 
+void NodesView::paintOverChildren (juce::Graphics& g)
+{
+    if (snap.empty())
+        EmptyState::draw (g, table.getBounds(), "Aucun oiseau connu"_u8,
+                          "Allumez un oiseau déjà configuré sur le réseau Wi-Fi, ou branchez une carte en USB (Flasher par USB…)."_u8);
+    if (libModel->items.empty())
+        EmptyState::draw (g, libTable.getBounds(), "Bibliothèque vide"_u8, "Glissez des WAV ici ou cliquez sur Ajouter des fichiers…"_u8);
+    if (dragOver)
+    {
+        g.setColour (kHandle.withAlpha (0.08f));
+        g.fillRect (libTable.getBounds());
+        g.setColour (kHandle);
+        g.drawRect (libTable.getBounds(), 2);
+    }
+}
+
 void NodesView::resized()
 {
-    auto r = getLocalBounds().reduced (8);
-    auto bar = r.removeFromBottom (30);
-    identifyButton.setBounds (bar.removeFromLeft (100).reduced (2));
-    renameButton.setBounds (bar.removeFromLeft (100).reduced (2));
-    forgetButton.setBounds (bar.removeFromLeft (100).reduced (2));
-    firmwareButton.setBounds (bar.removeFromRight (230).reduced (2));
-    hint.setBounds (bar.reduced (8, 0));
+    auto textW = [] (const juce::Button& b, float extra) { return (int) std::ceil (juce::GlyphArrangement::getStringWidth (juce::FontOptions (kFontButton), b.getButtonText())) + (int) extra; };
+    auto r = getLocalBounds().reduced (kPad);
+    auto top = r.removeFromTop (kControlH + 4);
+    for (auto* b : { &addButton, &removeButton }) { b->setBounds (top.removeFromLeft (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); top.removeFromLeft (kGap); }
+    top.removeFromLeft (16);
+    for (auto* b : { &syncButton, &cancelButton }) { b->setBounds (top.removeFromLeft (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); top.removeFromLeft (kGap); }
+    detailsButton.setBounds (top.removeFromRight (textW (detailsButton, 34)));
+    r.removeFromTop (kGap);
+
+    auto bar = r.removeFromBottom (kControlH + 4);
+    for (auto* b : { &identifyButton, &renameButton, &forgetButton }) { b->setBounds (bar.removeFromLeft (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); bar.removeFromLeft (kGap); }
+    for (auto* b : { &firmwareButton, &wifiButton, &usbButton }) { b->setBounds (bar.removeFromRight (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); bar.removeFromRight (kGap); }
+    hint.setBounds (r.removeFromBottom (20));
     r.removeFromBottom (4);
+
+    auto left = r.removeFromLeft (juce::jlimit (300, 400, r.getWidth() * 3 / 10));
+    r.removeFromLeft (10);
+    libTitle.setBounds (left.removeFromTop (22));
+    libTable.setBounds (left);
+    birdsTitle.setBounds (r.removeFromTop (22));
     table.setBounds (r);
 }
 
@@ -116,7 +265,7 @@ void NodesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, bo
     switch (col)
     {
         case cName:
-            g.setColour (n.colour);
+            g.setColour (n.colour.withAlpha (online ? 1.0f : 0.4f));
             g.fillEllipse (4.0f, (float) h / 2 - 5, 10, 10);
             s = n.displayName();
             break;
@@ -126,16 +275,17 @@ void NodesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, bo
         {
             const auto t = ctx.files.otaTransfer (n.mac);
             using TS = FileSyncService::TransferState;
-            if (t.state == TS::Queued) { s = "MàJ en attente"_u8; c = kCyan; }
-            else if (t.state == TS::Running) { s = "MàJ "_u8 + juce::String (t.total > 0 ? (int) (100 * t.sent / t.total) : 0) + " %"; c = kCyan; }
-            else if (t.state == TS::Failed && juce::Time::getMillisecondCounterHiRes() - t.endMs < 60000) { s = "MàJ : "_u8 + t.message; c = kRed; }
-            else if (t.state == TS::Done && juce::Time::getMillisecondCounterHiRes() - t.endMs < 20000) { s = "redémarrage…"_u8; c = kGreen; }
+            const double sinceEnd = now - t.endMs;
+            if (t.state == TS::Queued) { s = "mise à jour en attente"_u8; c = kCyan; }
+            else if (t.state == TS::Running) { s = "mise à jour "_u8 + juce::String (t.total > 0 ? (int) (100 * t.sent / t.total) : 0) + " %"; c = kCyan; }
+            else if (t.state == TS::Failed && sinceEnd < 60000) { s = "échec : "_u8 + t.message; c = kRed; }
+            else if (t.state == TS::Done && sinceEnd < 20000) { s = "redémarrage…"_u8; c = kGreen; }
             else s = n.fw;
             break;
         }
         case cState:
             s = online ? stateName (n.state) : "hors ligne";
-            c = ! online ? kRed : (n.state == 2 ? kGreen : (n.state == 3 ? kRed : kText));
+            c = ! online ? kTextMuted : (n.state == 2 ? kGreen : (n.state == 3 ? kRed : kText));
             break;
         case cRssi:
             s = online ? juce::String (n.rssi) : "-";
@@ -151,14 +301,110 @@ void NodesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, bo
             if (n.everSeen && n.codec == 0) c = kAmber;
             break;
         case cPsram: s = n.everSeen ? (n.psramKb > 0 ? juce::String (n.psramKb / 1024) + " Mo" : "aucune") : "-"; break;
-        case cSd: s = n.everSeen ? (n.sdFreeMb >= 0 ? juce::String (n.sdFreeMb) + " Mo" : "pas de SD") : "-"; break;
-        case cFile: s = n.file.isNotEmpty() ? n.file : (n.defaultFile.isNotEmpty() ? n.defaultFile + juce::String (" (défaut)"_u8) : "-"); break;
+        case cSd: s = n.everSeen ? (n.sdFreeMb >= 0 ? Format::megabytes (n.sdFreeMb) : juce::String ("pas de SD")) : "-"; c = kTextMuted; break;
         case cSeen: s = n.everSeen ? juce::String ((now - n.lastSeenMs) / 1000.0, 1) + " s" : "jamais"; break;
-        default: break;
+        case cOnSd:
+            switch (ctx.files.status (n.mac, n.file))
+            {
+                case FS::FileStatus::NoAssignment: s = n.defaultFile.isNotEmpty() ? "par défaut : "_u8 + n.defaultFile : juce::String ("-"); c = kTextMuted; break;
+                case FS::FileStatus::Unknown: s = online ? "lecture de la SD…"_u8 : "hors ligne"; c = kTextMuted; break;
+                case FS::FileStatus::Present: s = "présent · à vérifier"_u8; c = kTextMuted; break;
+                case FS::FileStatus::Missing: s = "manquant"; c = kAmber; break;
+                case FS::FileStatus::Different: s = "taille différente"_u8; c = kAmber; break;
+            }
+            break;
+        case cTransfer:
+        {
+            const auto t = ctx.files.transfer (n.mac);
+            if (t.state == FS::TransferState::None) return;
+            auto bar = juce::Rectangle<int> (0, 0, w, h).reduced (6, 0).withSizeKeepingCentre (w - 12, 14).toFloat();
+            g.setColour (kSurface);
+            g.fillRoundedRectangle (bar, 3.0f);
+            const float frac = t.total > 0 ? (float) t.sent / (float) t.total : 0.0f;
+            g.setColour ((t.state == FS::TransferState::Failed ? kRed : t.state == FS::TransferState::Done ? kGreen : kCyan).withAlpha (0.6f));
+            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * frac), 3.0f);
+            juce::String label;
+            switch (t.state)
+            {
+                case FS::TransferState::Queued: label = "en attente"; break;
+                case FS::TransferState::Running:
+                {
+                    const double secs = (now - t.startMs) / 1000.0;
+                    const double rate = secs > 0.5 ? (double) t.sent / 1.0e6 / secs : 0.0;
+                    label = t.message;
+                    if (t.sent > 0 && t.sent < t.total)
+                        label = juce::String ((int) (frac * 100)) + " %" + (rate > 0 ? "  ·  "_u8 + juce::String (rate, 2) + " Mo/s"_u8 : juce::String());
+                    break;
+                }
+                case FS::TransferState::Done: label = "OK  ·  "_u8 + t.message; break;
+                case FS::TransferState::Failed: label = t.message; break;
+                case FS::TransferState::None: break;
+            }
+            g.setColour (kText);
+            g.setFont (juce::FontOptions (kFontSmall));
+            g.drawText (label, bar.toNearestInt().reduced (4, 0), juce::Justification::centred, true);
+            return;
+        }
+        default: return;
     }
     g.setColour (c);
-    g.setFont (juce::FontOptions (12.0f));
+    g.setFont (col == cMac || col == cIp ? monoFont (kFontMono) : juce::FontOptions (kFontLabel));
     g.drawText (s, col == cName ? 20 : 4, 0, w - (col == cName ? 24 : 8), h, juce::Justification::centredLeft, true);
+}
+
+juce::Component* NodesView::refreshComponentForCell (int row, int col, bool, juce::Component* existing)
+{
+    if (row < 0 || row >= (int) snap.size() || (col != cLoop && col != cFile))
+    {
+        delete existing;
+        return nullptr;
+    }
+    const auto mac = snap[(size_t) row].mac;
+    if (col == cLoop)
+    {
+        auto* tb = dynamic_cast<juce::ToggleButton*> (existing);
+        if (tb == nullptr)
+        {
+            delete existing;
+            tb = new juce::ToggleButton();
+            tb->setTooltip ("Lire en boucle"_u8);
+        }
+        tb->setToggleState (snap[(size_t) row].loop, juce::dontSendNotification);
+        tb->onClick = [this, tb, mac] { ctx.nodes.setLoop (mac, tb->getToggleState()); };
+        return tb;
+    }
+    auto* combo = dynamic_cast<juce::ComboBox*> (existing);
+    if (combo == nullptr)
+    {
+        delete existing;
+        combo = new juce::ComboBox();
+        combo->setColour (juce::ComboBox::backgroundColourId, kSurface);
+        combo->setColour (juce::ComboBox::outlineColourId, kBorder);
+        combo->setColour (juce::ComboBox::textColourId, kText);
+        combo->setColour (juce::ComboBox::arrowColourId, kHandle);
+    }
+    const auto current = snap[(size_t) row].file;
+    // reconstruit la liste seulement si elle a changé (sinon le menu ouvert se fermerait)
+    juce::StringArray wanted { "Fichier par défaut"_u8 };
+    for (auto& it : libModel->items) wanted.add (it.name);
+    for (auto& [name, size] : ctx.files.listing (mac).files) // + les WAV déjà sur la SD de l'oiseau
+        if (name.endsWithIgnoreCase (".wav") && ! wanted.contains (name)) wanted.add (name);
+    if (current.isNotEmpty() && ! wanted.contains (current)) wanted.add (current);
+    juce::StringArray have;
+    for (int i = 0; i < combo->getNumItems(); ++i) have.add (combo->getItemText (i));
+    if (have != wanted)
+    {
+        combo->clear (juce::dontSendNotification);
+        for (int i = 0; i < wanted.size(); ++i) combo->addItem (wanted[i], i + 1);
+    }
+    const int idx = current.isEmpty() ? 0 : wanted.indexOf (current);
+    combo->setSelectedItemIndex (juce::jmax (0, idx), juce::dontSendNotification);
+    combo->onChange = [this, combo, mac] {
+        const int i = combo->getSelectedItemIndex();
+        ctx.nodes.setFile (mac, i <= 0 ? juce::String() : combo->getItemText (i));
+        ctx.files.refreshNow();
+    };
+    return combo;
 }
 
 void NodesView::cellClicked (int row, int, const juce::MouseEvent& e)
@@ -166,25 +412,15 @@ void NodesView::cellClicked (int row, int, const juce::MouseEvent& e)
     if (row < 0 || row >= (int) snap.size())
         return;
     ctx.selectedMac = snap[(size_t) row].mac;
-    if (! e.mods.isPopupMenu())
-        return;
-    const auto info = snap[(size_t) row];
-    juce::PopupMenu m;
-    m.addItem (1, "Identifier (LED + arpège)"_u8);
-    m.addItem (2, "Renommer…"_u8);
-    m.addSubMenu ("Sortie audio", NodeMenu::audioOutMenu (info));
-    m.addSubMenu ("Diagnostic audio", NodeMenu::diagMenu());
-    m.showMenuAsync (juce::PopupMenu::Options(), [this, info] (int r) {
-        if (NodeMenu::handle (ctx, info, r)) return;
-        if (r == 1) ctx.nodes.identify (info.mac, 3000);
-        if (r == 2 && onRenameRequest) onRenameRequest (info.mac);
-    });
+    if (e.mods.isPopupMenu())
+        NodeMenu::show (ctx, snap[(size_t) row], this);
 }
 
-void NodesView::cellDoubleClicked (int row, int, const juce::MouseEvent&)
+void NodesView::cellDoubleClicked (int row, int col, const juce::MouseEvent&)
 {
-    if (row >= 0 && row < (int) snap.size() && onRenameRequest)
-        onRenameRequest (snap[(size_t) row].mac);
+    if (row < 0 || row >= (int) snap.size()) return;
+    if (col == cOnSd || col == cTransfer) ctx.files.syncNode (snap[(size_t) row].mac);
+    else if (ctx.onRenameRequest) ctx.onRenameRequest (snap[(size_t) row].mac);
 }
 
 void NodesView::selectedRowsChanged (int lastRow)
@@ -193,13 +429,131 @@ void NodesView::selectedRowsChanged (int lastRow)
         ctx.selectedMac = snap[(size_t) lastRow].mac;
 }
 
+void NodesView::chooseFiles()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Ajouter des fichiers WAV", juce::File(), "*.wav;*.WAV");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [this] (const juce::FileChooser& fc) { addFiles (fc.getResults()); });
+}
+
+void NodesView::addFiles (const juce::Array<juce::File>& files)
+{
+    if (files.isEmpty()) return;
+    for (auto& e : ctx.files.addFiles (files))
+        ctx.nodes.log ("Fichiers : "_u8 + e);
+    ctx.nodes.markDirty();
+    timerCallback();
+}
+
+bool NodesView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+        if (f.endsWithIgnoreCase (".wav")) return true;
+    return false;
+}
+
+void NodesView::filesDropped (const juce::StringArray& files, int, int)
+{
+    dragOver = false;
+    juce::Array<juce::File> list;
+    for (auto& f : files)
+        if (f.endsWithIgnoreCase (".wav")) list.add (juce::File (f));
+    addFiles (list);
+    repaint();
+}
+
+void NodesView::configureWifi()
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    std::vector<NodeInfo> online;
+    for (auto& n : snap)
+        if (n.isOnline (now, ctx.nodes.timeoutMs()) && n.ip.isNotEmpty() && n.ip != "127.0.0.1")
+            online.push_back (n);
+    if (online.empty())
+    {
+        MapaDialog::info (this, "Réseau Wi-Fi"_u8,
+                          "Aucun oiseau réel en ligne.\n\nUn oiseau qui ne trouve pas son réseau ouvre après 30 s le point d’accès « MAPA-xxxx » "
+                          "(mot de passe « acousmonium », LED à 4 Hz). Connectez le Mac à ce réseau : l’oiseau apparaît ici."_u8);
+        return;
+    }
+    auto label = [] (const NodeInfo& n) {
+        return (n.name.isNotEmpty() ? n.name : n.nodeName.isNotEmpty() ? n.nodeName : n.mac) + " (" + n.ip + ")";
+    };
+    juce::StringArray targets;
+    int selectedIndex = 0;
+    for (auto& n : online)
+    {
+        if (n.mac == ctx.selectedMac)
+            selectedIndex = targets.size();
+        targets.add (label (n));
+    }
+    if (online.size() > 1)
+        targets.add ("Tous les oiseaux en ligne ("_u8 + juce::String (online.size()) + ")");
+
+    auto& d = MapaDialog::create (this, "Réseau Wi-Fi"_u8,
+                                  "L’oiseau mémorise le réseau (mapa.cfg sur la SD, sinon sa mémoire interne) et redémarre. "
+                                  "S’il ne le trouve pas en 30 s, il ouvre le point d’accès de secours « MAPA-xxxx »."_u8);
+    d.addTextEditor ("ssid", {}, "Réseau (SSID)"_u8);
+    d.addTextEditor ("password", {}, "Mot de passe (vide : réseau ouvert)"_u8, true);
+    d.addComboBox ("target", targets, "Appliquer à"_u8, selectedIndex);
+    d.addButton ("Appliquer", 1, true);
+    d.addButton ("Annuler", 0);
+    d.onResult = [this, online, label] (MapaDialog& dlg, int r) {
+        if (r != 1) return;
+        const auto ssid = dlg.textEditorContents ("ssid").trim();
+        const auto pass = dlg.textEditorContents ("password");
+        const int idx = dlg.comboSelectedIndex ("target");
+        const auto ls = (int) ssid.getNumBytesAsUTF8(), lp = (int) pass.getNumBytesAsUTF8();
+        if (ls < 1 || ls > 32 || (lp != 0 && (lp < 8 || lp > 63)))
+        {
+            MapaDialog::info (this, "Réseau Wi-Fi"_u8, "Le nom du réseau fait de 1 à 32 caractères ; le mot de passe est vide ou fait de 8 à 63 caractères."_u8);
+            return;
+        }
+        std::vector<NodeInfo> chosen;
+        if (idx >= 0 && idx < (int) online.size())
+            chosen.push_back (online[(size_t) idx]);
+        else
+            chosen = online;
+        const auto body = "ssid=" + juce::URL::addEscapeChars (ssid, true) + "&password=" + juce::URL::addEscapeChars (pass, true);
+        auto& nodes = ctx.nodes; // vit aussi longtemps que l'app
+        juce::Thread::launch ([&nodes, chosen, label, body, ssid] {
+            for (auto& n : chosen)
+            {
+                juce::MemoryInputStream in (body.toRawUTF8(), body.getNumBytesAsUTF8(), false);
+                const auto resp = HttpClient::request (n.ip, 80, "POST", "/wifi", &in, (juce::int64) body.getNumBytesAsUTF8(), {}, 6000);
+                nodes.log ("Wi-Fi « "_u8 + ssid + " » → " + label (n) + " : "
+                           + (resp.ok() ? resp.body.trim()
+                                        : resp.error.isNotEmpty() ? resp.error : "HTTP " + juce::String (resp.status) + " " + resp.body.trim()));
+            }
+        });
+    };
+    d.show();
+}
+
+void NodesView::flashUsb()
+{
+    if (usbDialog) { usbDialog->toFront (true); return; }
+    juce::Component::SafePointer<NodesView> safe (this);
+    auto panel = std::make_unique<UsbPanel> (repoBuildDir());
+    panel->onLog = [safe] (const juce::String& message) { if (safe) safe->ctx.nodes.log (message); };
+    juce::DialogWindow::LaunchOptions options;
+    options.dialogTitle = "Flasher par USB"_u8;
+    options.dialogBackgroundColour = MapaTheme::kBg;
+    options.content.setOwned (panel.release());
+    options.componentToCentreAround = this;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.escapeKeyTriggersCloseButton = true;
+    usbDialog.reset (options.create());
+    usbDialog->setLookAndFeel (&getLookAndFeel());
+    usbDialog->enterModalState (true, juce::ModalCallbackFunction::create ([safe] (int) {
+        if (safe) safe->usbDialog.reset();
+    }), false);
+}
+
 void NodesView::chooseFirmware()
 {
-    // dossier par défaut : firmware/node/build du dépôt, retrouvé depuis l'emplacement de l'app
-    auto start = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
-    for (int i = 0; i < 5; ++i) // MAPA Master.app → Release → artefacts → build → app → dépôt
-        start = start.getParentDirectory();
-    auto buildDir = start.getChildFile ("firmware/node/build");
+    const auto buildDir = repoBuildDir();
     chooser = std::make_unique<juce::FileChooser> ("Firmware MAPA (.bin)",
                                                    buildDir.isDirectory() ? buildDir.getChildFile ("mapa_node.bin") : juce::File(),
                                                    "*.bin");
@@ -210,27 +564,18 @@ void NodesView::chooseFirmware()
                                   return;
                               if (const auto err = FileSyncService::checkFirmwareImage (bin); err.isNotEmpty())
                               {
-                                  juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
-                                                                          "Firmware", err);
+                                  MapaDialog::info (this, "Firmware", err);
                                   return;
                               }
                               int online = 0;
                               for (auto& n : snap)
                                   if (n.isOnline (juce::Time::getMillisecondCounterHiRes(), ctx.nodes.timeoutMs()))
                                       ++online;
-                              const auto opts = juce::MessageBoxOptions()
-                                                    .withIconType (juce::MessageBoxIconType::QuestionIcon)
-                                                    .withTitle ("Mettre à jour le firmware"_u8)
-                                                    .withMessage (bin.getFileName() + " ("
-                                                                  + juce::String ((double) bin.getSize() / 1.0e6, 2) + " Mo, "
-                                                                  + bin.getLastModificationTime().toString (true, true, false)
-                                                                  + ")\n\nEnvoyer à " + juce::String (online)
-                                                                  + " nœud(s) en ligne ? La lecture s'arrête et chaque nœud redémarre."_u8)
-                                                    .withButton ("Mettre à jour"_u8)
-                                                    .withButton ("Annuler");
-                              juce::AlertWindow::showAsync (opts, [this, bin] (int r) {
-                                  if (r == 1)
-                                      ctx.files.updateFirmware (bin);
-                              });
+                              MapaDialog::confirm (this, "Mettre à jour le firmware"_u8,
+                                                   bin.getFileName() + " (" + Format::bytes (bin.getSize()) + ", "
+                                                       + bin.getLastModificationTime().toString (true, true, false) + ")\n\n"
+                                                       + "Envoyer à "_u8 + juce::String (online) + (online > 1 ? " oiseaux en ligne ?" : " oiseau en ligne ?")
+                                                       + " La lecture s’arrête et chaque oiseau redémarre."_u8,
+                                                   "Mettre à jour"_u8, [this, bin] (bool ok) { if (ok) ctx.files.updateFirmware (bin); });
                           });
 }

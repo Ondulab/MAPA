@@ -1,5 +1,6 @@
 #include "nodes/NodeManager.h"
 #include "core/Text.h"
+#include "nodes/FxSettings.h"
 
 #include "core/MasterClock.h"
 #include "ui/MapaTheme.h"
@@ -33,15 +34,14 @@ bool NodeManager::start (int port)
     socket = std::make_unique<juce::DatagramSocket> (false);
     if (! socket->bindToPort (port))
     {
-        log ("ERREUR : port UDP " + juce::String (port)
-             + " déjà utilisé (un autre maître tourne ? tools/mapa_cli.py master ?)"_u8);
+        log ("Erreur : port UDP "_u8 + juce::String (port) + " déjà utilisé par un autre programme"_u8);
         socket.reset();
         return false;
     }
     boundPort = port;
     listening = true;
     startThread (juce::Thread::Priority::high);
-    log ("Écoute OSC sur le port "_u8 + juce::String (port) + " (nœuds → maître)"_u8);
+    detail ("Écoute OSC sur le port "_u8 + juce::String (port));
     return true;
 }
 
@@ -110,6 +110,7 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
             return;
 
         bool cameOnline = false, isNew = false;
+        juce::String shownName;
         {
             const juce::ScopedLock sl (lock);
             auto* n = findLocked (mac);
@@ -118,10 +119,19 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
                 NodeInfo fresh;
                 fresh.mac = mac;
                 fresh.colour = MapaTheme::nodePalette ((int) nodes.size());
-                const int k = (int) nodes.size();
-                // position provisoire en couronne, en attendant que l'utilisateur le place
-                fresh.x = 10.0f + 6.0f * std::cos ((float) k * 0.52f);
-                fresh.y = 7.0f + 4.5f * std::sin ((float) k * 0.52f);
+                // position provisoire : première case libre d'une grille de 2 m (salle 20 × 14), en attendant le placement
+                fresh.x = 2.0f;
+                fresh.y = 2.0f;
+                for (int cell = 0; cell < 54; ++cell)
+                {
+                    const float cx = 2.0f + 2.0f * (float) (cell % 9), cy = 2.0f + 2.0f * (float) (cell / 9);
+                    if (std::none_of (nodes.begin(), nodes.end(), [cx, cy] (const NodeInfo& o) { return std::abs (o.x - cx) < 1.5f && std::abs (o.y - cy) < 1.5f; }))
+                    {
+                        fresh.x = cx;
+                        fresh.y = cy;
+                        break;
+                    }
+                }
                 nodes.push_back (fresh);
                 n = &nodes.back();
                 isNew = true;
@@ -130,29 +140,37 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
             cameOnline = ! n->isOnline (nowMs(), timeoutMs());
             n->ip = ip;
             n->port = port;
-            n->fw = mapa_osc_get_str (&m, 1, "");
-            n->nodeName = mapa_osc_get_str (&m, 2, "");
+            n->fw = juce::String::fromUTF8 (mapa_osc_get_str (&m, 1, ""));       // chaînes OSC en UTF-8 (« 0.2.5 · Nov 13 »)
+            n->nodeName = juce::String::fromUTF8 (mapa_osc_get_str (&m, 2, ""));
             n->rssi = mapa_osc_get_i32 (&m, 4, 0);
             n->batMv = mapa_osc_get_i32 (&m, 5, 0);
             n->sdFreeMb = mapa_osc_get_i32 (&m, 6, 0);
             n->state = mapa_osc_get_i32 (&m, 7, 0);
             n->offsetUs = mapa_osc_get_i64 (&m, 8, 0);
             n->rttUs = mapa_osc_get_i32 (&m, 9, 0);
-            n->defaultFile = mapa_osc_get_str (&m, 10, "");
+            n->defaultFile = juce::String::fromUTF8 (mapa_osc_get_str (&m, 10, ""));
             n->codec = mapa_osc_get_i32 (&m, 11, 0);
             n->psramKb = mapa_osc_get_i32 (&m, 12, 0);
             n->proto = mapa_osc_get_i32 (&m, 13, 0);
+            n->fxProtocol = mapa_osc_get_i32 (&m, 14, 0);
+            n->fxCapabilities = mapa_osc_get_i32 (&m, 15, 0);
             n->lastSeenMs = nowMs();
             n->everSeen = true;
 
             if (n->name.isEmpty() && n->nodeName.isNotEmpty())
                 n->name = n->nodeName; // on adopte le nom stocké dans le nœud
+            shownName = n->displayName();
 
             if (cameOnline)
             {
                 // (re)connexion : on pousse nom/couleur, gain, et on rattrape la lecture en cours
                 sendConfigLocked (*n);
                 sendAudioOutLocked (*n);
+                n->fxAck = 0;
+                n->fxChangedMs = nowMs();
+                n->fxReapplyPending = n->fxProtocol == MAPA_FX_PROTOCOL_VERSION;
+                n->fxNoAckLogged = false;
+                sendFxLocked (*n);
                 sendGainLocked (*n, 0);
                 if (playing)
                     sendPlayLocked (*n);
@@ -164,11 +182,36 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
         if (k > 0)
             sendTo (ip, port, out, k);
 
-        if (isNew)
-            log ("Nouveau nœud "_u8 + mac + " @ " + ip + ":" + juce::String (port) + " fw "
-                 + juce::String (mapa_osc_get_str (&m, 1, "?")));
-        else if (cameOnline)
-            log ("Nœud "_u8 + mac + " en ligne @ " + ip);
+        if (isNew || cameOnline)
+        {
+            log (isNew ? "Nouvel oiseau « "_u8 + shownName + " » découvert"_u8 : "« "_u8 + shownName + " » en ligne"_u8);
+            detail (shownName + " : " + mac + " @ " + ip + ":" + juce::String (port) + " fw " + juce::String::fromUTF8 (mapa_osc_get_str (&m, 1, "?")));
+        }
+        return;
+    }
+
+    if (address == MAPA_OSC_FX_STATE && m.argc == 3 && juce::String (m.types) == "ifi")
+    {
+        juce::String line;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& n : nodes)
+                if (n.ip == ip && n.port == port)
+                {
+                    n.fxAck = m.argv[0].v.i;
+                    if (n.fxAck == n.fxRevision) // seul un accusé de la révision courante compte
+                    {
+                        n.fxAckMs = nowMs();
+                        if (n.fxReapplyPending) { line = "« "_u8 + n.displayName() + " » : effets réappliqués et confirmés"_u8; n.fxReapplyPending = false; }
+                        else if (n.fxNoAckLogged) line = "« "_u8 + n.displayName() + " » : accusé reçu, révision "_u8 + juce::String (n.fxRevision);
+                        n.fxNoAckLogged = false;
+                    }
+                    n.limiterGain = std::isfinite (m.argv[1].v.f) ? juce::jlimit (0.0f, 1.0f, m.argv[1].v.f) : 1;
+                    n.renderMaxUs = m.argv[2].v.i;
+                    break;
+                }
+        }
+        if (line.isNotEmpty()) log (line);
         return;
     }
 
@@ -202,7 +245,7 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
         }
         if (mac.isNotEmpty())
         {
-            log ("Touche KEY" + juce::String (key) + (pressed ? " appuyée"_u8 : " relâchée"_u8) + " sur " + mac);
+            detail ("Touche KEY" + juce::String (key) + (pressed ? " appuyée"_u8 : " relâchée"_u8) + " sur " + mac);
             if (onKey)
                 juce::MessageManager::callAsync ([weak = juce::WeakReference<NodeManager> (this), mac, key, pressed] {
                     if (weak != nullptr && weak->onKey) weak->onKey (mac, key, pressed);
@@ -211,7 +254,7 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
         return;
     }
 
-    log ("OSC inattendu de " + ip + ":" + juce::String (port) + " " + address);
+    detail ("OSC inattendu de " + ip + ":" + juce::String (port) + " " + address);
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +302,35 @@ void NodeManager::sendAudioOutLocked (const NodeInfo& n)
     const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_AUDIO_OUT, "iii", n.paOn ? 1 : 0, n.outRoute, n.outVolDb);
     if (k > 0)
         sendToNode (n, out, k);
+}
+
+void NodeManager::sendFxLocked (NodeInfo& n)
+{
+    if (n.fxProtocol != MAPA_FX_PROTOCOL_VERSION || ! n.isOnline (nowMs(), timeoutMs())) return;
+    juce::uint8 out[192];
+    const int size = mapa_fx_encode (out, sizeof out, n.fxRevision, &n.fx);
+    if (size > 0) sendToNode (n, out, size);
+    n.fxSentMs = nowMs();
+}
+
+void NodeManager::setFx (const juce::String& mac, const mapa_fx_config_t& requested)
+{
+    // Le masque `modules` est toujours complet côté app : un module absent devient simplement OFF.
+    auto config = requested;
+    FxSettings::adoptModules (config);
+    if (! mapa_fx_valid (&config)) return;
+    const juce::ScopedLock sl (lock);
+    if (auto* n = findLocked (mac))
+    {
+        if (config.hpf_hz >= 20) n->lastHpfHz = config.hpf_hz; // mémoire reprise par HpfOn / LpfOn
+        if (config.lpf_hz >= 20) n->lastLpfHz = config.lpf_hz;
+        if (mapa_fx_equal (&n->fx, &config)) { dirty = true; return; }
+        n->fx = config;
+        n->fxRevision = n->fxRevision >= 0x7ffffffe ? 1 : n->fxRevision + 1;
+        n->fxChangedMs = nowMs();
+        dirty = true;
+        // Timer coalesces slider gestures and retries until the audio task acknowledges.
+    }
 }
 
 void NodeManager::sendConfigLocked (const NodeInfo& n)
@@ -329,6 +401,13 @@ void NodeManager::forgetNode (const juce::String& mac)
                  nodes.end());
     dirty = true;
 }
+void NodeManager::replaceSessionNodes (std::vector<NodeInfo> replacement)
+{
+    stopAll (100, true);
+    const juce::ScopedLock sl (lock);
+    nodes = std::move (replacement);
+    dirty = true;
+}
 
 void NodeManager::setGainDb (const juce::String& mac, float db, int rampMs)
 {
@@ -376,9 +455,22 @@ void NodeManager::timerCallback()
 {
     // fondus de cue : interpolation en dB, envoi à 20 Hz avec une rampe de 50 ms côté nœud
     const double now = juce::Time::getMillisecondCounterHiRes();
+    juce::StringArray lines, details;
     const juce::ScopedLock sl (lock);
     for (auto& n : nodes)
     {
+        const bool online = n.isOnline (now, timeoutMs());
+        if (n.wasOnline && ! online) lines.add ("« "_u8 + n.displayName() + " » hors ligne"_u8);
+        n.wasOnline = online;
+        if (online && n.fxProtocol == MAPA_FX_PROTOCOL_VERSION && ! n.fxNoAckLogged && n.fxAck != n.fxRevision
+            && now - juce::jmax (n.fxChangedMs, n.fxAckMs) > 2000)
+        {
+            lines.add ("« "_u8 + n.displayName() + " » : effets non confirmés depuis 2 s"_u8);
+            details.add (n.displayName() + " : révision FX "_u8 + juce::String (n.fxRevision) + " sans accusé"_u8);
+            n.fxNoAckLogged = true;
+        }
+        if ((n.fxAck != n.fxRevision || now - n.fxAckMs > 1500) && now - n.fxSentMs >= 100)
+            sendFxLocked (n);
         if (! n.fading)
             continue;
         const double t = juce::jlimit (0.0, 1.0, (now - n.fadeStartMs) / n.fadeDurMs);
@@ -390,6 +482,8 @@ void NodeManager::timerCallback()
         }
         sendGainLocked (n, 50);
     }
+    for (const auto& l : lines) log (l);
+    for (const auto& l : details) detail (l);
 }
 
 void NodeManager::setMute (const juce::String& mac, bool m)
@@ -487,21 +581,9 @@ void NodeManager::setAudioOut (const juce::String& mac, bool paOn, int route, in
         dirty = true;
         desc = n->displayName();
     }
-    log ("Sortie de « "_u8 + desc + " » : ampli HP "_u8 + (paOn ? "ON" : "OFF") + ", "
-         + (route == 1 ? "casque/ligne seul" : route == 2 ? "HP seuls" : "casque/ligne + HP")
-         + ", volume codec " + juce::String (outVolDb) + " dB");
-}
-
-void NodeManager::sendDiag (const juce::String& mac, const juce::String& cmd, int arg)
-{
-    juce::uint8 out[64];
-    const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_DIAG, "si", cmd.toRawUTF8(), arg);
-    {
-        const juce::ScopedLock sl (lock);
-        if (auto* n = findLocked (mac); n != nullptr && k > 0)
-            sendToNode (*n, out, k);
-    }
-    log ("Diagnostic → "_u8 + mac + " : " + cmd + " " + juce::String (arg));
+    log ("Sortie audio de « "_u8 + desc + " » : ampli HP "_u8 + (paOn ? "activé"_u8 : "coupé"_u8) + " · "_u8
+         + (route == 1 ? "jack seulement" : route == 2 ? "borniers HP seulement" : "jack et borniers HP")
+         + " · "_u8 + juce::String (outVolDb) + " dB");
 }
 
 void NodeManager::setLoop (const juce::String& mac, bool loop)
@@ -529,10 +611,11 @@ void NodeManager::playAll (int startDelayMs)
                 ++count;
             }
     }
-    log ("PLAY → "_u8 + juce::String (count) + " nœud(s), départ à T+"_u8 + juce::String (startDelayMs) + " ms");
+    log ("PLAY : "_u8 + juce::String (count) + (count > 1 ? " oiseaux" : " oiseau"));
+    detail ("PLAY : départ à T+"_u8 + juce::String (startDelayMs) + " ms");
 }
 
-void NodeManager::stopAll (int fadeMs)
+void NodeManager::stopAll (int fadeMs, bool quiet)
 {
     juce::uint8 out[64];
     const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_STOP, "hi", (int64_t) 0, fadeMs);
@@ -543,7 +626,8 @@ void NodeManager::stopAll (int fadeMs)
             for (const auto& n : nodes)
                 sendToNode (n, out, k);
     }
-    log ("STOP (fondu " + juce::String (fadeMs) + " ms)");
+    if (! quiet) log ("STOP");
+    detail ("STOP (fondu " + juce::String (fadeMs) + " ms)");
 }
 
 bool NodeManager::isPlaying() const
@@ -575,11 +659,14 @@ void NodeManager::identify (const juce::String& mac, int durationMs)
         }
     }
     if (name.isNotEmpty())
-        log ("Identification de « "_u8 + name + " » : LED + arpège pendant "_u8 + juce::String (durationMs / 1000.0, 1) + " s");
+        log ("Identification de « "_u8 + name + " »"_u8);
 }
 
 // ---------------------------------------------------------------------------
-void NodeManager::log (const juce::String& line)
+void NodeManager::log (const juce::String& line) { write (line, true); }
+void NodeManager::detail (const juce::String& line) { write (line, false); }
+
+void NodeManager::write (const juce::String& line, bool toScreen)
 {
     const juce::ScopedLock sl (logLock);
     const auto stamped = juce::Time::getCurrentTime().toString (false, true, true, true) + "  " + line;
@@ -589,6 +676,7 @@ void NodeManager::log (const juce::String& line)
     if (! logFile.getParentDirectory().exists())
         logFile.getParentDirectory().createDirectory();
     logFile.appendText (juce::Time::getCurrentTime().formatted ("%Y-%m-%d ") + stamped + "\n", false, false, "\n");
+    if (! toScreen) return;
     pendingLog.add (stamped);
     if (pendingLog.size() > kLogCap)
         pendingLog.removeRange (0, pendingLog.size() - kLogCap);

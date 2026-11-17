@@ -17,7 +17,7 @@ void CueList::go()
     if (const int n = nextIndex(); n >= 0)
         fire (n);
     else
-        nodes.log ("GO : plus de cue après « "_u8 + (current >= 0 ? list[(size_t) current].name : juce::String()) + " »"_u8);
+        nodes.log ("GO : dernière cue atteinte"_u8);
 }
 
 void CueList::previous()
@@ -39,9 +39,8 @@ void CueList::fire (int index)
     else if (c.transport == Cue::Transport::Stop)
         nodes.stopAll ((int) juce::jmax (50.0, fadeMs));
     current = index;
-    nodes.log ("GO cue "_u8 + juce::String (index + 1) + " « "_u8 + c.name + " » (fondu "_u8 + juce::String (c.fadeSec, 1)
-               + " s" + (c.transport == Cue::Transport::Play ? ", PLAY" : c.transport == Cue::Transport::Stop ? ", STOP" : "")
-               + ")");
+    nodes.log ("GO : cue "_u8 + juce::String (index + 1) + " « "_u8 + c.name + " », fondu "_u8 + juce::String (c.fadeSec, 1)
+               + " s" + (c.transport == Cue::Transport::Play ? ", PLAY" : c.transport == Cue::Transport::Stop ? ", STOP" : ""));
 }
 
 int CueList::addFromCurrentState (int afterIndex)
@@ -124,7 +123,7 @@ juce::String CueList::levelsSummary (int index) const
         for (auto& n : snap)
             if (n.mac == mac)
                 name = n.displayName();
-        parts.add (name + " " + MapaTheme::formatDb (db));
+        parts.add (name + " " + MapaTheme::formatDb (db) + " dB");
     }
     return parts.joinIntoString (" · "_u8);
 }

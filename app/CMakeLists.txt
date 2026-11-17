@@ -37,8 +37,8 @@ option(MAPA_INCREMENT_VERSION "Increment patch version on build" ON)
 
 juce_add_gui_app(MapaMaster
     PRODUCT_NAME "MAPA Master"
-    COMPANY_NAME "ELECTRO-CREA"
-    BUNDLE_ID "com.electro-crea.mapa.master"
+    COMPANY_NAME "Ondulab"
+    BUNDLE_ID "com.ondulab.mapa.master"
     VERSION ${MAPA_BASE_VERSION}
     # Icône « Ondes » : générée par tools/make_icon.py (variante B), puis
     # rsvg-convert -w 1024 mapa_icon_B.svg -o mapa_icon_1024.png
@@ -62,18 +62,26 @@ target_sources(MapaMaster PRIVATE
     source/Main.cpp
     source/MainComponent.cpp
     source/nodes/NodeManager.cpp
+    source/nodes/SerialWifi.cpp
+    source/nodes/SerialFlasher.cpp
+    source/nodes/FirmwareBundle.cpp
     source/midi/MidiLearn.cpp
     source/project/ProjectStore.cpp
     source/files/HttpClient.cpp
     source/files/FileSyncService.cpp
-    source/ui/FilesView.cpp
+    source/files/FileSyncJob.cpp
     source/ui/CuesView.cpp
     source/cues/CueList.cpp
     source/ui/HeaderBar.cpp
     source/ui/PlanView.cpp
     source/ui/MixerView.cpp
+    source/ui/EffectsPanel.cpp
+    source/ui/FxGraphs.cpp
     source/ui/NodesView.cpp
+    source/ui/UsbPanel.cpp
     ${MAPA_PROTOCOL_DIR}/mapa_osc.c
+    ${MAPA_PROTOCOL_DIR}/mapa_config.c
+    ${MAPA_PROTOCOL_DIR}/mapa_fx.c
 )
 
 # ---------------------------------------------------------------------------
@@ -111,6 +119,7 @@ target_compile_definitions(MapaMaster PRIVATE
 
 target_link_libraries(MapaMaster
     PRIVATE
+        juce::juce_cryptography
         juce::juce_gui_extra
         juce::juce_audio_utils
         juce::juce_audio_devices

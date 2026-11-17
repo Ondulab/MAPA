@@ -1,33 +1,37 @@
 #pragma once
-
 #include <JuceHeader.h>
-
 #include "core/AppContext.h"
+#include "ui/MidiControls.h"
 
-/** Bandeau supérieur : logo, mode, transport, horloge, état réseau/MIDI, fader maître. */
+/**
+ * En-tête (kHeaderH) : identité (logo, version), transport (PLAY, STOP, horloge), outils (Session, MIDI, Aide,
+ * À propos), puis la ligne d'état (oiseaux en ligne · MIDI · cue suivante) ou une bannière persistante.
+ */
 class HeaderBar : public juce::Component, private juce::Timer
 {
 public:
-    explicit HeaderBar (AppContext& ctx);
-    ~HeaderBar() override;
-
+    explicit HeaderBar (AppContext&);
     void paint (juce::Graphics&) override;
     void resized() override;
-    void mouseDown (const juce::MouseEvent&) override;
-
+    void setSessionName (const juce::String& name);
+    /** Heure du dernier enregistrement, montrée dans l'infobulle du bouton Session. */
+    void setSessionSaved (juce::Time when);
+    /** Bannière persistante à la place de la ligne d'état (texte vide : aucune). */
+    void setBanner (const juce::String& text, juce::Colour colour);
+    /** STOP déclenché au clavier (Échap) : le bouton clignote 300 ms pour que la cause soit visible. */
+    void flashStop();
     std::function<void()> onPlay, onStop;
+    /** Menus de l'en-tête : le bouton est passé pour ancrer le menu sous lui. */
+    std::function<void (juce::Button&)> onSessionMenu, onMidiMenu, onHelpMenu, onAboutMenu;
 
 private:
     void timerCallback() override;
-    void showMasterMidiMenu();
-
     AppContext& ctx;
-    juce::TextButton playButton { juce::CharPointer_UTF8 ("\xe2\x96\xb6  PLAY") };
-    juce::TextButton stopButton { juce::CharPointer_UTF8 ("\xe2\x96\xa0  STOP") };
-    juce::Slider masterFader { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
-    juce::Label masterLabel;
-
-    juce::String clockText, netText, midiText, cueText;
-    bool midiActive = false;
-    juce::Rectangle<int> textArea;
+    MidiButton playButton { "PLAY" }, stopButton { "STOP" };
+    juce::TextButton sessionButton { "Session" }, midiButton { "MIDI" }, helpButton { "Aide" }, aboutButton { "À propos"_u8 };
+    juce::String clockText, statusText, sessionName, savedText, banner;
+    juce::Colour bannerColour;
+    bool midiActive = false, statusHot = false;
+    double stopFlashUntilMs = 0;
+    juce::Rectangle<int> logoArea, versionArea, clockArea, statusArea, dotArea;
 };

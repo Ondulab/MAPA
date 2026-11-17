@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "nodes/FxSettings.h"
 
 class NodeManager;
 class MidiLearn;
@@ -16,6 +17,11 @@ struct RoomSettings
 {
     float widthM = 20.0f;
     float heightM = 14.0f;
+    // Panneau Effets sous le mixer : module courant (0 égaliseur … 3 limiteur) et panneau déplié.
+    int fxColumn = 0;
+    bool fxPanelOpen = true;
+    // Préréglages d'effets (par module ou chaîne entière), propres à la session.
+    std::vector<FxSettings::Preset> fxPresets;
 };
 
 namespace ProjectStore

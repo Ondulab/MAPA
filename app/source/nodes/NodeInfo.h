@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "mapa_fx.h"
 
 /**
  * État d'un nœud tel que vu par le maître : ce que remonte /mapa/hello
@@ -40,6 +41,18 @@ struct NodeInfo
     bool paOn = true;   // ampli HP intégré
     int outRoute = 0;   // 0 = casque/ligne + HP, 1 = casque/ligne seul, 2 = HP seuls
     int outVolDb = 0;   // volume analogique du codec
+
+    mapa_fx_config_t fx = mapa_fx_defaults();
+    float lastHpfHz = 80, lastLpfHz = 12000; // dernière fréquence non nulle, reprise quand un filtre est réactivé (MIDI HpfOn / LpfOn)
+    int fxProtocol = 0, fxCapabilities = 0;
+    int32_t fxRevision = 1, fxAck = 0;
+    double fxSentMs = 0, fxAckMs = 0;
+    double fxChangedMs = 0;   // dernière révision créée ou reconnexion (base du délai « sans réponse »)
+    bool fxReapplyPending = false; // reconnexion : journaliser « effets réappliqués » au premier accusé
+    bool fxNoAckLogged = false;    // « sans accusé depuis » déjà journalisé pour la révision courante
+    bool wasOnline = false;        // pour journaliser le passage hors ligne
+    float limiterGain = 1;
+    int renderMaxUs = 0;
 
     // --- UI
     double keyFlashUntilMs = 0;  // appui KEY1 sur le nœud

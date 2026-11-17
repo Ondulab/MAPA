@@ -17,7 +17,7 @@ struct Response
     int status = 0;          // 0 = échec réseau
     juce::String body;
     juce::String error;
-    bool ok() const { return status >= 200 && status < 300; }
+    bool ok() const { return status >= 200 && status < 300 && error.isEmpty(); }
 };
 
 /** progress(octetsEnvoyés) : retourner false annule l'envoi. */
@@ -25,7 +25,7 @@ using Progress = std::function<bool (juce::int64)>;
 
 Response request (const juce::String& host, int port, const juce::String& method, const juce::String& path,
                   juce::InputStream* body = nullptr, juce::int64 bodyLength = 0, Progress progress = {},
-                  int timeoutMs = 4000);
+                  int timeoutMs = 4000, const juce::String& sha256 = {});
 
 inline Response get (const juce::String& host, const juce::String& path, int timeoutMs = 3000)
 {

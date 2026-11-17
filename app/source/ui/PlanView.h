@@ -6,9 +6,7 @@
 
 /**
  * Plan de la salle (mètres) : nœuds déplaçables, halo de niveau, sélection.
- * Mode 1 : le plan est une console de mixage géographique (pas encore de
- * DBAP — phase 3). Glisser : déplacer · double-clic : identifier ·
- * clic droit : menu (renommer, couleur, MIDI learn, oublier).
+ * Glisser : déplacer · double-clic : identifier · molette : gain · clic droit : menu commun (NodeMenu).
  */
 class PlanView : public juce::Component, private juce::Timer
 {
@@ -22,8 +20,6 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
-    std::function<void (const juce::String& mac)> onRenameRequest;
-
 private:
     void timerCallback() override;
     juce::Rectangle<float> roomRect() const;
@@ -31,6 +27,7 @@ private:
     juce::Point<float> toRoom (juce::Point<float> p) const;
     juce::String nodeAt (juce::Point<float> p) const;
     void showNodeMenu (const juce::String& mac);
+    void showRoomMenu();
 
     AppContext& ctx;
     std::vector<NodeInfo> snap;

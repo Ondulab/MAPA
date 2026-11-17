@@ -1,0 +1,192 @@
+#include "core/Text.h"
+#include "midi/MidiLearn.h"
+#include "nodes/FxParameters.h"
+#include "nodes/FxSettings.h"
+#include "nodes/FxStatus.h"
+#include "nodes/FxSummary.h"
+#include "nodes/FxResponse.h"
+#include "midi/MidiScope.h"
+#include "project/ProjectStore.h"
+#include "nodes/NodeManager.h"
+#include "files/FileSyncService.h"
+#include "cues/CueList.h"
+#include <iostream>
+#include <cstdlib>
+static void require(bool result,const char* test){if(!result){std::cerr<<"FAIL: "<<test<<std::endl;std::exit(1);}}
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    MidiLearn midi(false);
+    const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
+    const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};
+    const MidiLearn::Target play{MidiLearn::Target::Play,{}};
+    int changes=0, actions=0, toggles=0, values=0;float last=0;
+    midi.onMappingChanged=[&]{++changes;};
+    midi.onControl=[&](const MidiLearn::Target& t,float norm){last=norm;if(t==play)++actions;else if(t==toggle)++toggles;else if(t==knob)++values;};
+    midi.assignCC(play,1,20);
+    for(int value:{0,127,127,80,0,127,0})midi.processMessage(juce::MidiMessage::controllerEvent(1,20,value));
+    require(actions==2,"CC actions only trigger on rising edge");
+    midi.startLearn(toggle);midi.processMessage(juce::MidiMessage::noteOn(2,60,(juce::uint8)100));
+    require(toggles==0&&!midi.learningTarget(),"learn captures without toggling");
+    midi.processMessage(juce::MidiMessage::noteOff(2,60));
+    midi.processMessage(juce::MidiMessage::noteOn(2,60,(juce::uint8)100));
+    midi.processMessage(juce::MidiMessage::noteOn(2,60,(juce::uint8)100));
+    require(toggles==1&&last==-1,"one toggle per note press");
+    midi.assignCC(toggle,3,21);midi.assignCC(knob,3,21);
+    midi.processMessage(juce::MidiMessage::controllerEvent(3,21,127));
+    require(toggles==2&&values==1,"one CC drives multiple targets");
+    const auto saved=juce::JSON::parse(juce::JSON::toString(midi.toVar()));
+    MidiLearn loaded(false);loaded.fromVar(saved);require(loaded.describe(knob)=="CC21 ch3","mapping survives JSON");
+    require(loaded.describe(toggle)=="CC21 ch3","toggle mapping survives JSON");
+    loaded.clear(knob);require(loaded.describe(toggle).isNotEmpty()&&loaded.describe(knob).isEmpty(),"removing one macro target preserves others");
+    const int before=changes;midi.clear(knob);require(changes==before+1,"removal schedules persistence");
+    { // affectation guidée : le potard qu'on vient d'affecter envoie encore, il n'est pas pris pour l'étape suivante
+        MidiLearn g(false);const MidiLearn::Target a{MidiLearn::Target::FxParameter,{},FxParameters::Hpf},b{MidiLearn::Target::FxParameter,{},FxParameters::Lpf};
+        g.startLearn(a);g.processMessage(juce::MidiMessage::controllerEvent(1,30,10));
+        g.startLearn(b,true);g.processMessage(juce::MidiMessage::controllerEvent(1,30,11));
+        require(g.learningTarget().has_value()&&g.describe(a)=="CC30 ch1"&&g.describe(b).isEmpty(),"chained learn ignores the control just learned");
+        g.processMessage(juce::MidiMessage::controllerEvent(1,31,64));
+        require(!g.learningTarget()&&g.describe(b)=="CC31 ch1","chained learn takes the next control");
+        g.startLearn(a);g.processMessage(juce::MidiMessage::controllerEvent(1,31,64));
+        require(g.describe(a)=="CC31 ch1","a plain learn accepts any control");
+    }
+    { // égaliseur de l'interface : un seul ON pour les filtres et l'EQ, copie des deux ensemble
+        auto e=mapa_fx_defaults();e.filters_on=0;e.eq_on=0;
+        require(!FxParameters::isOn(e,FxParameters::EqualizerOn)&&FxParameters::isToggle(FxParameters::EqualizerOn),"equalizer toggle reads OFF");
+        FxParameters::set(e,FxParameters::EqualizerOn,1);require(e.filters_on&&e.eq_on,"equalizer ON switches filters and EQ on");
+        e.eq_on=0;require(FxParameters::isOn(e,FxParameters::EqualizerOn),"equalizer reads ON if either part is on");
+        FxParameters::set(e,FxParameters::EqualizerOn,0);require(!e.filters_on&&!e.eq_on,"equalizer OFF switches both off");
+        auto src=mapa_fx_defaults();src.hpf_hz=150;src.eq[1].db=4;src.eq_on=1;src.filters_on=1;auto dst=mapa_fx_defaults();
+        FxSettings::copyModule(dst,src,1);require(dst.hpf_hz==150&&dst.eq[1].db==4&&dst.filters_on&&dst.eq_on,"copying the equalizer carries filters and EQ");
+        auto dst0=mapa_fx_defaults();FxSettings::copyModule(dst0,src,0);require(dst0.hpf_hz==150&&dst0.eq[1].db==mapa_fx_defaults().eq[1].db,"legacy filters-only copy still works");
+        require(FxSummary::kColumns==4&&FxSummary::columnModule[0]==1&&FxSummary::columnToggle[0]==FxParameters::EqualizerOn,"interface shows four modules, equalizer first");
+    }
+    auto config=mapa_fx_defaults();
+    for(const auto& spec:FxParameters::specs())for(float norm:{0.0f,.03f,.5f,1.0f}) {
+        require(FxParameters::setNormalized(config,spec.id,norm),"FX target is known");
+        require(mapa_fx_valid(&config),"MIDI maps every FX parameter into valid protocol range");
+    }
+    { // filtres : un seul contrôle, butée gauche = OFF, et HpfOn / LpfOn reprennent la fréquence mémorisée
+        auto f=mapa_fx_defaults();
+        FxParameters::setNormalized(f,FxParameters::Hpf,0.0f);require(f.hpf_hz==0,"filter control at its left stop = OFF");
+        FxParameters::setNormalized(f,FxParameters::Hpf,(float)FxParameters::kFilterOffZone+.001f);require(f.hpf_hz>=20&&f.hpf_hz<=21,"just past the stop = 20 Hz");
+        FxParameters::setNormalized(f,FxParameters::Hpf,1.0f);require(f.hpf_hz==20000,"right end = 20 kHz");
+        FxParameters::set(f,FxParameters::Hpf,12);require(f.hpf_hz==0,"values under 20 Hz mean OFF");
+        require(FxParameters::get(f,FxParameters::Hpf)==0&&FxParameters::get(f,FxParameters::HpfOn)==0,"OFF reads back as 0, no ghost value");
+        FxParameters::set(f,FxParameters::HpfOn,1,120,9000);require(f.hpf_hz==120,"HpfOn restores the remembered frequency");
+        FxParameters::set(f,FxParameters::HpfOn,0,120,9000);require(f.hpf_hz==0,"HpfOn off = OFF");
+        FxParameters::set(f,FxParameters::LpfOn,1);require(f.lpf_hz==FxParameters::kDefaultLpfHz,"LpfOn without memory uses the default");
+        require(std::abs(FxParameters::normalized(f,FxParameters::Hpf))<1e-6f,"normalised OFF is 0");
+        f.hpf_hz=120;require(std::abs(FxParameters::normalized(f,FxParameters::Hpf)-(float)FxParameters::range(*FxParameters::spec(FxParameters::Hpf)).convertTo0to1(120))<1e-6f,"normalised value round-trips");
+        require(mapa_fx_valid(&f),"filter edits stay within protocol range");
+    }
+    { // masque de modules : une session ancienne (module « retiré ») devient module OFF, masque complet
+        auto old=mapa_fx_defaults();old.modules=MAPA_FX_REVERB|MAPA_FX_EQ;old.limiter=1;old.reverb=1;old.delay=1;old.ceiling_db=-4;
+        FxSettings::adoptModules(old);
+        require(old.modules==MAPA_FX_ALL&&old.limiter==0&&old.delay==0&&old.filters_on==0&&old.reverb==1&&old.eq_on==1,"absent modules become OFF, present ones keep their state");
+        require(old.ceiling_db==-4,"parameters of an absent module are kept");
+        auto same=mapa_fx_defaults();same.limiter=1;FxSettings::adoptModules(same);require(same.limiter==1&&same.modules==MAPA_FX_ALL,"a complete mask is left untouched");
+    }
+    { // machine d'état accusé / délai de la chaîne FX (FxStatus.h)
+        NodeInfo b;b.mac="bird";b.everSeen=true;const double now=100000;b.lastSeenMs=now;b.fxProtocol=2;b.fxRevision=3;b.fxAck=3;b.fxAckMs=now-200;
+        require(FxStatus::of(b,now,3500).kind==FxStatus::Confirmed,"fresh ack of current revision = confirmed");
+        b.fx.limiter=1;b.limiterGain=.5f;const auto confirmed=FxStatus::of(b,now,3500);
+        require(confirmed.limiterActive&&std::abs(confirmed.reductionDb-6.02f)<.05f,"limiter reduction read from gain");
+        require(FxStatus::text(confirmed).contains("6.0 dB"),"status text shows reduction");
+        b.fxAck=2;b.fxChangedMs=now-500;b.fxAckMs=now-700;require(FxStatus::of(b,now,3500).kind==FxStatus::Sending,"stale ack within 2 s = sending");
+        b.fxChangedMs=now-2500;b.fxAckMs=now-2700;const auto late=FxStatus::of(b,now,3500);
+        require(late.kind==FxStatus::NoResponse&&late.waitingMs>=2400,"no ack after 2 s = no response, with delay");
+        require(FxStatus::text(late).startsWith("Sans r"_u8),"no-response text carries the delay");
+        b.fxAck=3;b.fxAckMs=now-1600;b.fxChangedMs=0;require(FxStatus::of(b,now,3500).kind==FxStatus::Sending,"ack older than 1.5 s is no longer a confirmation");
+        b.fxProtocol=1;require(FxStatus::of(b,now,3500).kind==FxStatus::OldFirmware,"protocol 1 = old firmware");
+        b.lastSeenMs=now-5000;require(FxStatus::of(b,now,3500).kind==FxStatus::Offline,"timeout = offline before anything else");
+        FxStatus::PeakHold hold;require(hold.update(2,now)==2&&hold.update(1,now+500)==2,"peak hold keeps the maximum for 2 s");
+        require(hold.update(1,now+2600)==1&&hold.update(5,now+2700)==5,"peak hold drops after the hold time and follows a new maximum");
+        require(FxStatus::formatReduction(2.34f)=="2.3 dB"&&FxStatus::formatSeconds(2600)=="3 s","reduction and delay formatting");
+        auto c=mapa_fx_defaults();c.hpf_hz=120;require(FxSummary::lines(0,c,{}).first=="coupe-bas 120 Hz"&&FxSummary::line(0,c,{})=="120 Hz · OFF"_u8,"filter summary");
+        require(FxSummary::lines(1,c,{}).first=="plat","flat EQ summary");c.eq[1].db=3;c.eq[1].hz=2000;require(FxSummary::lines(1,c,{}).first=="+3.0 dB @ 2 k","EQ summary names the loudest band");
+        require(FxSummary::hzText(12000)=="12 k"&&FxSummary::hzText(1500)=="1.5 k"&&FxSummary::hzText(80)=="80 Hz","frequency formatting");
+        require(!FxSummary::anyModuleOn(mapa_fx_config_t{})&&FxSummary::anyModuleOn(c),"any-module-on detection");
+    }
+    { // portée « oiseau sélectionné », sortes de sélection, reprise douce, garde de capacité
+        using K=MidiLearn::Target;
+        require(MidiScope::resolve({K::FxParameter,"",FxParameters::ReverbMix},"bird")=="bird","empty mac resolves to the selected bird");
+        require(MidiScope::resolve({K::FxParameter,"other",FxParameters::ReverbMix},"bird")=="other","explicit mac wins");
+        require(MidiScope::resolve({K::MasterGain,"",0},"bird").isEmpty()&&!MidiScope::isScoped(K::Play),"unscoped kinds never resolve to a bird");
+        MidiLearn scoped(false);const K selectNode{K::SelectNode,"bird"},next{K::SelectNext,{}},scopedKnob{K::FxParameter,"",FxParameters::ReverbMix};
+        int selects=0,nexts=0,knobs=0;scoped.onControl=[&](const K& t,float){if(t==selectNode)++selects;else if(t==next)++nexts;else if(t==scopedKnob)++knobs;};
+        scoped.assignCC(selectNode,1,30);scoped.assignCC(next,1,31);scoped.assignCC(scopedKnob,1,32);
+        for(int v:{127,127,0,127})scoped.processMessage(juce::MidiMessage::controllerEvent(1,30,v));
+        require(selects==2,"SelectNode acts on rising edges only");
+        scoped.processMessage(juce::MidiMessage::noteOn(1,40,(juce::uint8)90));scoped.startLearn(next);scoped.processMessage(juce::MidiMessage::noteOn(1,41,(juce::uint8)90));
+        scoped.processMessage(juce::MidiMessage::noteOff(1,41));scoped.processMessage(juce::MidiMessage::noteOn(1,41,(juce::uint8)90));scoped.processMessage(juce::MidiMessage::noteOff(1,41));
+        require(nexts==1&&scoped.describe(next).endsWith(" ch1"),"SelectNext learned from a note and fires once per press");
+        scoped.processMessage(juce::MidiMessage::controllerEvent(1,32,64));require(knobs==1,"scoped parameter target receives its CC");
+        const auto json=juce::JSON::parse(juce::JSON::toString(scoped.toVar()));MidiLearn again(false);again.fromVar(json);
+        require(again.describe(selectNode)=="CC30 ch1"&&again.describe(scopedKnob)=="CC32 ch1"&&again.describe(next).isNotEmpty(),"new target kinds and empty macs survive JSON");
+        require(scoped.effectiveTarget({K::FxParameter,"bird",1}).mac.isEmpty()&&scoped.effectiveTarget({K::MasterGain,"",0}).mac.isEmpty(),"preferred scope clears the mac of scoped kinds");
+        scoped.setPreferSelectedScope(false);require(scoped.effectiveTarget({K::FxParameter,"bird",1}).mac=="bird","per-bird scope keeps the mac");
+        MidiScope::SoftTakeover take;take.birdChanged("a");
+        require(take.accept(7,.31f,.30f),"within 3 % of the current value: accepted at once");
+        take.birdChanged("b");require(!take.accept(7,.9f,.3f)&&!take.accept(7,.6f,.3f),"far from the value: held while catching up");
+        require(take.accept(7,.25f,.3f)&&take.accept(7,.9f,.3f),"crossing the value releases the parameter, then it follows freely");
+        require(!take.accept(8,.9f,.3f),"another parameter of the same bird still has to catch up");
+        take.birdChanged("c");require(!take.accept(7,.95f,.3f)&&take.accept(7,.3f,.3f),"a new bird re-arms the takeover");
+        NodeInfo limited;limited.fxProtocol=2;limited.fxCapabilities=1;
+        require(!MidiScope::toggleAllowed(limited,true,FxParameters::DelayOn)&&MidiScope::toggleAllowed(limited,true,FxParameters::LimiterOn)&&MidiScope::toggleAllowed(limited,false,FxParameters::DelayOn),"capability guard refuses echo on a node without it, only when online");
+    }
+    { // courbe de réponse : filtres Butterworth 12 dB/oct et biquads de l'EQ
+        auto c=mapa_fx_defaults();c.hpf_hz=120;
+        require(std::abs(FxResponse::filtersDb(c,120)+3.01)<.05,"high-pass is -3 dB at its cutoff");
+        require(FxResponse::filtersDb(c,1200)>-.01&&FxResponse::filtersDb(c,12)<-39,"high-pass passes above and attenuates 40 dB a decade below");
+        c.hpf_hz=0;c.lpf_hz=5000;require(std::abs(FxResponse::filtersDb(c,5000)+3.01)<.05&&FxResponse::filtersDb(c,500)>-.01,"low-pass mirrors the high-pass");
+        c.filters_on=0;require(FxResponse::filtersDb(c,5000)==0,"bypassed filters are flat");
+        c.eq[1]={1000,6,1};require(std::abs(FxResponse::eqDb(c,1000)-6)<.1&&std::abs(FxResponse::eqDb(c,20))<.1,"peak band adds its gain at its centre and nothing far away");
+        require(std::abs(FxResponse::normToHz(FxResponse::hzToNorm(440))-440)<.01&&FxResponse::normToHz(0)==20&&FxResponse::normToHz(1)==20000,"log frequency scale round-trips");
+    }
+    { // copier / coller / préréglages : copie partielle par module, enveloppe d'échange, liste de préréglages
+        auto src=mapa_fx_defaults();src.eq[1]={2000,3,1.2f};src.eq_on=0;src.hpf_hz=120;src.delay=1;src.delay_ms=333;src.modules=MAPA_FX_EQ;
+        auto dst=mapa_fx_defaults();dst.hpf_hz=90;
+        FxSettings::copyModule(dst,src,1);
+        require(dst.eq[1].hz==2000&&dst.eq[1].db==3&&dst.eq_on==0&&dst.hpf_hz==120&&dst.delay==0&&dst.modules==MAPA_FX_ALL,"copying the equalizer carries filters and EQ only, with a complete mask");
+        FxSettings::copyModule(dst,src,-1);require(dst.hpf_hz==120&&dst.delay_ms==333&&dst.modules==MAPA_FX_ALL,"copying the whole chain replaces everything, mask completed");
+        const auto text=juce::JSON::toString(FxSettings::toExchangeVar(src,1,"Rouge-gorge"));
+        mapa_fx_config_t back;int module=0;juce::String source;
+        require(FxSettings::fromExchangeVar(juce::JSON::parse(text),back,module,source)&&module==1&&source=="Rouge-gorge"&&back.eq[1].hz==2000,"exchange envelope survives the system clipboard as text");
+        require(!FxSettings::fromExchangeVar(juce::JSON::parse("{\"format\":\"mapa-session\"}"),back,module,source),"foreign JSON is refused");
+        std::vector<FxSettings::Preset> presets{{"Voix",1,src},{"Scène"_u8,-1,dst}};
+        const auto loaded=FxSettings::presetsFromVar(juce::JSON::parse(juce::JSON::toString(FxSettings::presetsToVar(presets))));
+        require(loaded.size()==2&&loaded[0].name=="Voix"&&loaded[0].module==1&&loaded[1].module==-1&&loaded[1].fx.delay_ms==333,"presets round-trip through JSON");
+    }
+    NodeManager nodes;RoomSettings room;FileSyncService files(nodes);CueList cues(nodes);
+    NodeInfo n;n.mac="bird";n.name="Test";n.fx=config;nodes.addKnownNode(n);
+    auto stored=config;
+    { auto partial=config;partial.modules=MAPA_FX_EQ;partial.hpf_hz=150;nodes.setFx(n.mac,partial);
+      const auto s=nodes.snapshot();require(s[0].fx.modules==MAPA_FX_ALL&&s[0].fx.limiter==0&&s[0].fx.hpf_hz==150,"setFx always sends a complete module mask");
+      require(s[0].lastHpfHz==150,"setFx remembers the last high-pass frequency");
+      stored.hpf_hz=0;nodes.setFx(n.mac,stored);require(nodes.snapshot()[0].lastHpfHz==150,"switching the filter OFF keeps the memory"); }
+    const auto dir=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("mapa-session-test",{},false);
+    require(dir.createDirectory().wasOk(),"create temporary test directory");
+    const auto file=dir.getChildFile("session.json");
+    room.fxColumn=2;room.fxPanelOpen=false;
+    room.fxPresets.push_back({"Chant d'oiseau",1,config});
+    require(ProjectStore::save(file,nodes,midi,room,files,cues),"atomic session save");
+    room=RoomSettings{};
+    const auto wave=dir.getChildFile("extra.wav");
+    { juce::MemoryOutputStream out;out.write("RIFF",4);out.writeInt(40);out.write("WAVEfmt ",8);out.writeInt(16);
+      out.writeShort(1);out.writeShort(1);out.writeInt(48000);out.writeInt(96000);out.writeShort(2);out.writeShort(16);
+      out.write("data",4);out.writeInt(4);out.writeInt(0);wave.replaceWithData(out.getData(),out.getDataSize()); }
+    files.addFiles(juce::Array<juce::File>{wave});require(files.library().size()==1,"test library populated");
+    NodeInfo extra;extra.mac="extra";nodes.addKnownNode(extra);nodes.setFx(n.mac,mapa_fx_defaults());
+    require(ProjectStore::load(file,nodes,loaded,room,files,cues),"session load");
+    const auto snapshot=nodes.snapshot();require(snapshot.size()==1&&snapshot[0].mac=="bird","opening replaces rather than merges session nodes");
+    require(mapa_fx_equal(&snapshot[0].fx,&stored),"reverb and module bypass survive session roundtrip");
+    require(snapshot[0].lastHpfHz==150&&snapshot[0].fx.hpf_hz==0,"remembered filter frequency survives the session independently of the OFF state");
+    require(files.library().empty(),"session open replaces the library");
+    require(room.fxColumn==2&&!room.fxPanelOpen,"effects panel module and folded state survive the session");
+    require(room.fxPresets.size()==1&&room.fxPresets[0].name=="Chant d'oiseau"&&room.fxPresets[0].module==1,"session presets survive the session");
+    const auto invalid=dir.getChildFile("invalid.json");invalid.replaceWithText("{\"format\":\"mapa-session\",\"version\":99}");
+    require(!ProjectStore::load(invalid,nodes,loaded,room,files,cues)&&nodes.snapshot().size()==1,"invalid session leaves current data untouched");
+    dir.deleteRecursively();
+    std::cout<<"MIDI: learn, notes, CC edge, macros, persistence and FX ranges OK; FX status machine OK; sessions: atomic save, replacement and invalid input OK"<<std::endl;
+}

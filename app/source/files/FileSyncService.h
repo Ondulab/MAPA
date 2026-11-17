@@ -14,10 +14,8 @@ class NodeManager;
  *   d'identifiant sur la SD (racine).
  * - Un thread interroge GET /files sur chaque nœud en ligne (toutes les 5 s).
  * - « Synchroniser » envoie (PUT /files/<nom>) le fichier affecté à chaque
- *   nœud s'il est absent ou de taille différente. Jusqu'à 4 envois en
- *   parallèle, progression et annulation par nœud.
- *
- * TODO : empreinte (hash) en plus de la taille.
+ *   nœud si son SHA-256 diffère, puis vérifie la copie enregistrée sur SD.
+ *   Jusqu'à 4 vérifications/envois en parallèle, progression et annulation.
  */
 class FileSyncService : private juce::Thread
 {
@@ -71,7 +69,7 @@ public:
     void refreshNow() { notify(); }
 
     // --- synchronisation
-    /** Envoie le fichier affecté à chaque nœud en ligne qui ne l'a pas. Retourne le nombre d'envois lancés. */
+    /** Vérifie chaque fichier affecté, envoie si différent. Retourne le nombre de tâches lancées. */
     int syncAll();
     bool syncNode (const juce::String& mac);
     void cancelAll();
@@ -91,6 +89,8 @@ private:
     void fetchListing (const juce::String& mac, const juce::String& ip);
     void upload (juce::String mac, juce::String ip, LibraryItem item);
     void otaUpload (juce::String mac, juce::String ip, juce::File bin);
+
+    juce::String nameOf (const juce::String& mac) const;
 
     NodeManager& nodes;
     mutable juce::CriticalSection lock;

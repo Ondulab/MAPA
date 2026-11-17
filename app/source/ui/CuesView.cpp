@@ -2,6 +2,8 @@
 
 #include "core/Text.h"
 #include "cues/CueList.h"
+#include "ui/EmptyState.h"
+#include "ui/MapaDialog.h"
 #include "ui/MapaTheme.h"
 
 using namespace MapaTheme;
@@ -24,19 +26,25 @@ struct CellLabel : juce::Label
 CuesView::CuesView (AppContext& c) : ctx (c)
 {
     goButton.setButtonText ("GO");
-    prevButton.setButtonText ("◂ Précédente"_u8);
+    prevButton.setButtonText ("Précédente"_u8);
     resetButton.setButtonText ("Revenir au début"_u8);
-    addButton.setButtonText ("+ Nouvelle cue (état actuel)"_u8);
-    updateButton.setButtonText ("Mettre à jour (état actuel)"_u8);
-    deleteButton.setButtonText ("Supprimer");
+    addButton.setButtonText ("Nouvelle cue");
+    updateButton.setButtonText ("Mettre à jour la cue"_u8);
+    deleteButton.setButtonText ("Supprimer…"_u8);
     upButton.setButtonText ("▲"_u8);
     downButton.setButtonText ("▼"_u8);
 
     goButton.setColour (juce::TextButton::buttonColourId, kHandle);
     goButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
-    goButton.setTooltip ("Déclenche la cue suivante (touche Entrée, ou MIDI learn au clic droit)"_u8);
+    goButton.setTooltip ("GO · Entrée"_u8);
+    goButton.bind (ctx.midi, { MidiLearn::Target::Go, {} });
     goButton.onClick = [this] { ctx.cues.go(); table.updateContent(); };
-    goButton.addMouseListener (this, false);
+    prevButton.setTooltip ("Revient à la cue précédente"_u8);
+    resetButton.setTooltip ("Replace la cue suivante en tête de liste"_u8);
+    addButton.setTooltip ("Mémorise les niveaux actuels dans une nouvelle cue"_u8);
+    updateButton.setTooltip ("Remplace les niveaux de la cue sélectionnée par les niveaux actuels"_u8);
+    upButton.setTooltip ("Monter la cue"_u8);
+    downButton.setTooltip ("Descendre la cue"_u8);
     prevButton.onClick = [this] { ctx.cues.previous(); };
     resetButton.onClick = [this] { ctx.cues.reset(); };
     addButton.onClick = [this] {
@@ -45,7 +53,7 @@ CuesView::CuesView (AppContext& c) : ctx (c)
         table.selectRow (at);
     };
     updateButton.onClick = [this] { ctx.cues.updateFromCurrentState (selectedRow()); };
-    deleteButton.onClick = [this] { ctx.cues.remove (selectedRow()); table.updateContent(); };
+    deleteButton.onClick = [this] { confirmDelete (selectedRow()); };
     upButton.onClick = [this] {
         const int r = selectedRow();
         ctx.cues.move (r, -1);
@@ -58,22 +66,21 @@ CuesView::CuesView (AppContext& c) : ctx (c)
         table.updateContent();
         table.selectRow (juce::jmin ((int) ctx.cues.cues().size() - 1, r + 1));
     };
-    for (auto* b : { &goButton, &prevButton, &resetButton, &addButton, &updateButton, &deleteButton, &upButton, &downButton })
+    for (auto* b : std::initializer_list<juce::Button*> { &goButton, &prevButton, &resetButton, &addButton, &updateButton, &deleteButton, &upButton, &downButton })
         addAndMakeVisible (b);
 
-    nextLabel.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    nextLabel.setFont (juce::FontOptions (kFontSection, juce::Font::bold));
     nextLabel.setColour (juce::Label::textColourId, kText);
     addAndMakeVisible (nextLabel);
 
-    hint.setText ("Une cue mémorise les niveaux de tous les nœuds. Réglez le mixer puis « Nouvelle cue ». Fondu linéaire en dB. "
-                  "Double-clic sur une ligne : la déclencher. Double-clic sur un nom, un fondu ou des notes : les modifier."_u8,
+    hint.setText ("Une cue mémorise les niveaux de tous les oiseaux : réglez le mixer puis cliquez sur Nouvelle cue. Clic droit sur une cue : la déclencher."_u8,
                   juce::dontSendNotification);
     hint.setColour (juce::Label::textColourId, kHint);
-    hint.setFont (juce::FontOptions (11.0f));
+    hint.setFont (juce::FontOptions (kFontSmall));
     addAndMakeVisible (hint);
 
     table.setModel (this);
-    table.setRowHeight (28);
+    table.setRowHeight (kRowH);
     auto& h = table.getHeader();
     h.addColumn ("#", cNum, 40);
     h.addColumn ("Nom", cName, 200);
@@ -87,7 +94,6 @@ CuesView::CuesView (AppContext& c) : ctx (c)
 
 CuesView::~CuesView()
 {
-    goButton.removeMouseListener (this);
     table.setModel (nullptr);
 }
 
@@ -98,6 +104,7 @@ void CuesView::timerCallback()
     {
         table.updateContent();
         lastCount = n;
+        repaint();
     }
     const int next = ctx.cues.nextIndex();
     nextLabel.setText (next >= 0 ? "Suivante : "_u8 + juce::String (next + 1) + ". " + ctx.cues.cues()[(size_t) next].name
@@ -114,26 +121,32 @@ void CuesView::timerCallback()
 
 void CuesView::paint (juce::Graphics& g) { g.fillAll (kBg); }
 
+void CuesView::paintOverChildren (juce::Graphics& g)
+{
+    if (ctx.cues.cues().empty())
+        EmptyState::draw (g, table.getBounds(), "Aucune cue", "Réglez le mixer puis cliquez sur Nouvelle cue."_u8);
+}
+
 void CuesView::resized()
 {
-    auto r = getLocalBounds().reduced (8);
-    auto top = r.removeFromTop (54);
+    auto r = getLocalBounds().reduced (kPad);
+    auto top = r.removeFromTop (2 * kControlH + 2);
     goButton.setBounds (top.removeFromLeft (120).reduced (2));
-    top.removeFromLeft (8);
+    top.removeFromLeft (kPad);
     auto col = top.removeFromLeft (280);
-    nextLabel.setBounds (col.removeFromTop (28));
+    nextLabel.setBounds (col.removeFromTop (kControlH));
     auto row = col;
-    prevButton.setBounds (row.removeFromLeft (120).reduced (2));
+    prevButton.setBounds (row.removeFromLeft (110).reduced (2));
     resetButton.setBounds (row.removeFromLeft (150).reduced (2));
-    top.removeFromLeft (16);
-    auto edit = top.removeFromTop (28);
-    addButton.setBounds (edit.removeFromLeft (230).reduced (2));
-    updateButton.setBounds (edit.removeFromLeft (220).reduced (2));
-    deleteButton.setBounds (edit.removeFromLeft (100).reduced (2));
+    top.removeFromLeft (2 * kPad);
+    auto edit = top.removeFromTop (kControlH + 2);
+    addButton.setBounds (edit.removeFromLeft (130).reduced (2));
+    updateButton.setBounds (edit.removeFromLeft (170).reduced (2));
+    deleteButton.setBounds (edit.removeFromLeft (110).reduced (2));
     upButton.setBounds (edit.removeFromLeft (36).reduced (2));
     downButton.setBounds (edit.removeFromLeft (36).reduced (2));
     hint.setBounds (top);
-    r.removeFromTop (6);
+    r.removeFromTop (kGap);
     table.setBounds (r);
 }
 
@@ -161,7 +174,7 @@ void CuesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, boo
     const auto& list = ctx.cues.cues();
     if (row >= (int) list.size())
         return;
-    g.setFont (juce::FontOptions (12.0f));
+    g.setFont (juce::FontOptions (kFontLabel));
     g.setColour (kText);
     if (col == cNum)
     {
@@ -213,7 +226,7 @@ juce::Component* CuesView::refreshComponentForCell (int row, int col, bool, juce
         label->setColour (juce::Label::textColourId, kText);
         label->setColour (juce::Label::textWhenEditingColourId, kText);
         label->setColour (juce::Label::backgroundWhenEditingColourId, kSurface);
-        label->setFont (juce::FontOptions (col == cName ? 13.0f : 12.0f, col == cName ? juce::Font::bold : juce::Font::plain));
+        label->setFont (juce::FontOptions (kFontLabel, col == cName ? juce::Font::bold : juce::Font::plain));
         label->setInterceptsMouseClicks (true, false);
     }
     if (! label->isBeingEdited())
@@ -229,19 +242,34 @@ juce::Component* CuesView::refreshComponentForCell (int row, int col, bool, juce
     return label;
 }
 
-void CuesView::cellDoubleClicked (int row, int, const juce::MouseEvent&) { ctx.cues.fire (row); }
-
-void CuesView::mouseDown (const juce::MouseEvent& e)
+/** Clic droit sur une cue : la déclencher, la mettre à jour ou la supprimer. Le double-clic ne fait qu'éditer. */
+void CuesView::cellClicked (int row, int, const juce::MouseEvent& e)
 {
-    if (e.eventComponent != &goButton || ! e.mods.isPopupMenu())
+    if (row < 0 || row >= (int) ctx.cues.cues().size())
         return;
-    const MidiLearn::Target t { MidiLearn::Target::Go, {} };
-    const auto desc = ctx.midi.describe (t);
+    table.selectRow (row);
+    if (! e.mods.isPopupMenu())
+        return;
     juce::PopupMenu m;
-    m.addItem (1, "MIDI learn : GO" + (desc.isNotEmpty() ? "  [" + desc + "]" : juce::String()));
-    m.addItem (2, "Effacer le MIDI du GO", desc.isNotEmpty());
-    m.showMenuAsync (juce::PopupMenu::Options(), [this, t] (int r) {
-        if (r == 1) ctx.midi.startLearn (t);
-        if (r == 2) ctx.midi.clear (t);
+    m.addItem (1, "Déclencher cette cue"_u8);
+    m.addItem (2, "Mettre à jour la cue"_u8);
+    m.addSeparator();
+    m.addItem (3, "Supprimer…"_u8);
+    m.showMenuAsync (juce::PopupMenu::Options(), [this, row] (int r) {
+        if (r == 1) ctx.cues.fire (row);
+        if (r == 2) ctx.cues.updateFromCurrentState (row);
+        if (r == 3) confirmDelete (row);
+    });
+}
+
+void CuesView::confirmDelete (int row)
+{
+    const auto& list = ctx.cues.cues();
+    if (row < 0 || row >= (int) list.size())
+        return;
+    MapaDialog::confirm (this, "Supprimer la cue « "_u8 + list[(size_t) row].name + " » ?"_u8, {}, "Supprimer", [this, row] (bool ok) {
+        if (! ok) return;
+        ctx.cues.remove (row);
+        table.updateContent();
     });
 }

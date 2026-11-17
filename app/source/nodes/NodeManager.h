@@ -38,6 +38,7 @@ public:
 
     /** Ajoute un nœud connu (session sauvegardée), hors ligne jusqu'au hello. */
     void addKnownNode (const NodeInfo& n);
+    void replaceSessionNodes (std::vector<NodeInfo> replacement);
     /** Supprime un nœud de la session (ne fait rien côté nœud). */
     void forgetNode (const juce::String& mac);
 
@@ -57,12 +58,10 @@ public:
     void setFile (const juce::String& mac, const juce::String& file);
     void setLoop (const juce::String& mac, bool loop);
     void setAudioOut (const juce::String& mac, bool paOn, int route, int outVolDb);
-    /** Diagnostic audio (cf. MAPA_OSC_DIAG) : "tone" dBFS, "lsb", "clk" 0/1, "codec". */
-    void sendDiag (const juce::String& mac, const juce::String& cmd, int arg);
-
+    void setFx (const juce::String& mac, const mapa_fx_config_t& config);
     // --- transport (mode 1 : lecture SD synchronisée)
     void playAll (int startDelayMs);
-    void stopAll (int fadeMs);
+    void stopAll (int fadeMs, bool quiet = false);
     bool isPlaying() const;
     /** Position de lecture en secondes (temps maître depuis t_start), 0 si arrêté. */
     double playheadSeconds() const;
@@ -71,7 +70,10 @@ public:
 
     // --- divers
     juce::StringArray drainLog();
+    /** Message pour la personne qui diffuse : journal à l'écran et fichier. */
     void log (const juce::String& line);
+    /** Détail technique (adresses, ports, révisions) : fichier journal seulement. */
+    void detail (const juce::String& line);
     /** Vrai si un réglage persistant a changé depuis le dernier appel. */
     bool consumeDirty();
     /** Signale un changement de session venant d'ailleurs (bibliothèque…). */
@@ -90,6 +92,7 @@ private:
     void sendAllGainsLocked (int rampMs);
     void sendConfigLocked (const NodeInfo& n);
     void sendAudioOutLocked (const NodeInfo& n);
+    void sendFxLocked (NodeInfo& n);
     void sendPlayLocked (const NodeInfo& n);
     float effectiveGainLocked (const NodeInfo& n) const;
     NodeInfo* findLocked (const juce::String& mac);
@@ -107,6 +110,7 @@ private:
     std::atomic<bool> listening { false };
     int boundPort = 0;
 
+    void write (const juce::String& line, bool toScreen);
     juce::CriticalSection logLock;
     juce::StringArray pendingLog;
 

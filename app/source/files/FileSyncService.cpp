@@ -2,7 +2,9 @@
 
 #include "core/Text.h"
 #include "files/HttpClient.h"
+#include "files/FileSyncJob.h"
 #include "nodes/NodeManager.h"
+#include "mapa_protocol.h"
 
 namespace
 {
@@ -59,7 +61,7 @@ juce::StringArray FileSyncService::addFiles (const juce::Array<juce::File>& file
                         + " bits · "_u8 + (r->numChannels == 1 ? "mono" : juce::String ((int) r->numChannels) + " can.")
                         + " · "_u8 + juce::String::formatted ("%d:%02d", (int) secs / 60, (int) secs % 60);
             if (! it.valid)
-                errors.add (name + " : seul le WAV est lu par les nœuds"_u8);
+                errors.add (name + " : seul le format WAV est accepté"_u8);
             else if (r->sampleRate != 48000.0 && r->sampleRate != 44100.0)
                 errors.add (name + " : " + juce::String (r->sampleRate) + " Hz, 48 kHz conseillé"_u8);
         }
@@ -109,6 +111,8 @@ juce::var FileSyncService::libraryToVar() const
 
 void FileSyncService::libraryFromVar (const juce::var& v)
 {
+    // Opening a session replaces its library. Remote SD listings are independent.
+    { const juce::ScopedLock sl(lock); items.clear(); }
     juce::Array<juce::File> files;
     if (auto* arr = v.getArray())
         for (auto& p : *arr)
@@ -144,7 +148,7 @@ FileSyncService::FileStatus FileSyncService::status (const juce::String& mac, co
     auto f = l->second.files.find (assigned);
     if (f == l->second.files.end())
         return FileStatus::Missing;
-    if (auto* item = findLocked (assigned); item != nullptr && item->size != f->second)
+    if (auto* item = findLocked (assigned); item != nullptr && item->file.getSize() != f->second)
         return FileStatus::Different;
     return FileStatus::Present;
 }
@@ -165,7 +169,8 @@ void FileSyncService::run()
             bool busy;
             {
                 const juce::ScopedLock sl (lock);
-                busy = transfers[n.mac].state == TransferState::Running;
+                busy = transfers[n.mac].state == TransferState::Running || transfers[n.mac].state == TransferState::Queued
+                    || otaTransfers[n.mac].state == TransferState::Running || otaTransfers[n.mac].state == TransferState::Queued;
             }
             if (! busy) // la SD du nœud est occupée par l'envoi
                 fetchListing (n.mac, n.ip);
@@ -197,9 +202,9 @@ void FileSyncService::fetchListing (const juce::String& mac, const juce::String&
         listings[mac] = l;
     }
     if (! l.ok && wasOk)
-        nodes.log ("Fichiers : nœud "_u8 + ip + " injoignable en HTTP ("_u8 + (r.error.isNotEmpty() ? r.error : "HTTP " + juce::String (r.status)) + ")");
+        nodes.log ("Fichiers : « "_u8 + nameOf (mac) + " » injoignable ("_u8 + (r.error.isNotEmpty() ? r.error : "HTTP " + juce::String (r.status)) + ")");
     else if (l.ok && ! wasOk)
-        nodes.log ("Fichiers : nœud "_u8 + ip + " joignable en HTTP, "_u8 + juce::String ((int) l.files.size()) + " fichier(s) sur la SD");
+        nodes.log ("Fichiers : « "_u8 + nameOf (mac) + " » joignable, "_u8 + juce::String ((int) l.files.size()) + ((int) l.files.size() > 1 ? " fichiers sur la SD" : " fichier sur la SD"));
 }
 
 // ---------------------------------------------------------------------------
@@ -207,27 +212,35 @@ void FileSyncService::fetchListing (const juce::String& mac, const juce::String&
 // ---------------------------------------------------------------------------
 bool FileSyncService::syncNode (const juce::String& mac)
 {
+    if (cancelFlag && isBusy()) return false;
     juce::String ip, assigned;
     for (auto& n : nodes.snapshot())
         if (n.mac == mac && n.isOnline (nowMs(), nodes.timeoutMs()))
         {
+            if (n.state == MAPA_STATE_ARMED || n.state == MAPA_STATE_PLAYING)
+            {
+                nodes.log ("Fichiers : arrêtez la lecture avant de synchroniser « "_u8 + n.displayName() + " »"_u8);
+                return false;
+            }
             ip = n.ip;
             assigned = n.file;
         }
-    if (ip.isEmpty() || assigned.isEmpty())
+    if (ip.isEmpty() || ip == "127.0.0.1" || assigned.isEmpty())
         return false;
 
     LibraryItem item;
     {
         const juce::ScopedLock sl (lock);
         auto* it = findLocked (assigned);
-        if (it == nullptr || ! it->file.existsAsFile())
+        if (it == nullptr || ! it->valid || ! it->file.existsAsFile())
         {
-            nodes.log ("Fichiers : « "_u8 + assigned + " » n'est pas dans la bibliothèque (ou introuvable)"_u8);
+            nodes.log ("Fichiers : « "_u8 + assigned + " » est absent de la bibliothèque"_u8);
             return false;
         }
         auto& t = transfers[mac];
-        if (t.state == TransferState::Queued || t.state == TransferState::Running)
+        const auto ota = otaTransfers[mac].state;
+        if (t.state == TransferState::Queued || t.state == TransferState::Running
+            || ota == TransferState::Queued || ota == TransferState::Running)
             return false;
         item = *it;
         t = {};
@@ -245,11 +258,9 @@ int FileSyncService::syncAll()
     int launched = 0;
     for (auto& n : nodes.snapshot())
     {
-        const auto st = status (n.mac, n.file);
-        if (st == FileStatus::Missing || st == FileStatus::Different)
-            launched += syncNode (n.mac) ? 1 : 0;
+        if (n.file.isNotEmpty()) launched += syncNode (n.mac) ? 1 : 0;
     }
-    nodes.log ("Fichiers : "_u8 + juce::String (launched) + " envoi(s) lancé(s)"_u8);
+    nodes.log (launched == 0 ? "Fichiers : rien à synchroniser"_u8 : "Fichiers : vérification de "_u8 + juce::String (launched) + (launched > 1 ? " oiseaux" : " oiseau"));
     return launched;
 }
 
@@ -258,9 +269,8 @@ void FileSyncService::cancelAll() { cancelFlag = true; }
 bool FileSyncService::isBusy() const
 {
     const juce::ScopedLock sl (lock);
-    return std::any_of (transfers.begin(), transfers.end(), [] (auto& kv) {
-        return kv.second.state == TransferState::Queued || kv.second.state == TransferState::Running;
-    });
+    const auto active = [] (auto& kv) { return kv.second.state == TransferState::Queued || kv.second.state == TransferState::Running; };
+    return std::any_of (transfers.begin(), transfers.end(), active) || std::any_of (otaTransfers.begin(), otaTransfers.end(), active);
 }
 
 void FileSyncService::upload (juce::String mac, juce::String ip, LibraryItem item)
@@ -277,42 +287,25 @@ void FileSyncService::upload (juce::String mac, juce::String ip, LibraryItem ite
         t.state = TransferState::Running;
         t.startMs = nowMs();
     }
-    nodes.log ("Envoi de "_u8 + item.name + " vers " + ip + " (" + juce::String ((double) item.size / 1.0e6, 1) + " Mo)"_u8);
-
-    juce::FileInputStream in (item.file);
-    HttpClient::Response r;
-    if (! in.openedOk())
-        r.error = "lecture locale impossible";
-    else
-        r = HttpClient::request (ip, 80, "PUT", "/files/" + juce::URL::addEscapeChars (item.name, false), &in,
-                                 item.size, [this, mac] (juce::int64 sent) {
-                                     const juce::ScopedLock sl (lock);
-                                     transfers[mac].sent = sent;
-                                     return ! cancelFlag.load();
-                                 });
-
-    double secs = 0;
+    nodes.log ("Fichiers : vérification de « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " »"_u8);
+    const auto result = FileSyncJob::run (ip, 80, item.file, item.name,
+        [this, mac] (const juce::String& phase, juce::int64 sent, juce::int64 total) {
+            const juce::ScopedLock sl (lock);
+            auto& t = transfers[mac];
+            t.sent = sent;
+            t.total = total;
+            t.message = phase;
+            return ! cancelFlag.load();
+        });
     {
         const juce::ScopedLock sl (lock);
         auto& t = transfers[mac];
         t.endMs = nowMs();
-        secs = (t.endMs - t.startMs) / 1000.0;
-        if (r.ok())
-        {
-            t.state = TransferState::Done;
-            t.sent = t.total;
-            t.message = juce::String ((double) item.size / 1.0e6 / juce::jmax (0.001, secs), 2) + " Mo/s";
-        }
-        else
-        {
-            t.state = TransferState::Failed;
-            t.message = r.error.isNotEmpty() ? r.error : "HTTP " + juce::String (r.status) + " " + r.body.trim();
-        }
+        t.state = result.ok ? TransferState::Done : TransferState::Failed;
+        t.sent = result.ok ? t.total : t.sent;
+        t.message = result.ok ? (result.uploaded ? "envoyé et vérifié"_u8 : "identique, vérifié"_u8) : result.error;
     }
-    if (r.ok())
-        nodes.log ("Envoi terminé : "_u8 + item.name + " → " + ip + " en "_u8 + juce::String (secs, 1) + " s");
-    else
-        nodes.log ("ÉCHEC de l'envoi de "_u8 + item.name + " → " + ip + " : " + transfer (mac).message);
+    nodes.log ("Fichiers : « "_u8 + item.name + " » sur « "_u8 + nameOf (mac) + " » : "_u8 + transfer (mac).message);
     fetchListing (mac, ip);
 }
 
@@ -339,6 +332,7 @@ int FileSyncService::updateFirmware (const juce::File& bin)
         nodes.log ("Firmware : "_u8 + err);
         return 0;
     }
+    if (cancelFlag && isBusy()) return 0;
     int n = 0;
     cancelFlag = false;
     for (auto& node : nodes.snapshot())
@@ -348,7 +342,9 @@ int FileSyncService::updateFirmware (const juce::File& bin)
         {
             const juce::ScopedLock sl (lock);
             auto& t = otaTransfers[node.mac];
-            if (t.state == TransferState::Queued || t.state == TransferState::Running)
+            const auto fileState = transfers[node.mac].state;
+            if (t.state == TransferState::Queued || t.state == TransferState::Running
+                || fileState == TransferState::Queued || fileState == TransferState::Running)
                 continue;
             t = {};
             t.state = TransferState::Queued;
@@ -359,7 +355,7 @@ int FileSyncService::updateFirmware (const juce::File& bin)
         pool.addJob ([this, mac, ip, bin] { otaUpload (mac, ip, bin); });
         ++n;
     }
-    nodes.log ("Firmware : mise à jour de "_u8 + juce::String (n) + " nœud(s) avec "_u8 + bin.getFileName());
+    nodes.log ("Firmware : mise à jour de "_u8 + juce::String (n) + (n > 1 ? " oiseaux avec " : " oiseau avec ") + bin.getFileName());
     return n;
 }
 
@@ -375,6 +371,7 @@ void FileSyncService::otaUpload (juce::String mac, juce::String ip, juce::File b
     {
         const juce::ScopedLock sl (lock);
         auto& t = otaTransfers[mac];
+        if (cancelFlag) { t.state = TransferState::Failed; t.message = "annulé"_u8; return; }
         t.state = TransferState::Running;
         t.startMs = nowMs();
     }
@@ -401,5 +398,13 @@ void FileSyncService::otaUpload (juce::String mac, juce::String ip, juce::File b
         }
         msg = t.message;
     }
-    nodes.log ("Firmware → "_u8 + ip + " : " + msg);
+    nodes.log ("Firmware : « "_u8 + nameOf (mac) + " » : "_u8 + msg);
+}
+
+juce::String FileSyncService::nameOf (const juce::String& mac) const
+{
+    for (const auto& n : nodes.snapshot())
+        if (n.mac == mac)
+            return n.displayName();
+    return mac.getLastCharacters (5);
 }

@@ -7,16 +7,45 @@
 #include "midi/MidiLearn.h"
 #include "nodes/NodeManager.h"
 #include "project/ProjectStore.h"
+#include "mapa_fx.h"
+#include <map>
+
+/** Préférences de session (MAPA Session.settings) : session courante, dossier build et réseaux connus du
+ *  panneau USB. Définie dans MainComponent.cpp ; une seule instance pour ne pas écraser le fichier. */
+juce::PropertiesFile& sessionPrefs();
 
 /** Ce que partagent les vues : modèles + sélection courante (thread message). */
 struct AppContext
 {
+    AppContext (NodeManager& n, MidiLearn& m, RoomSettings& r, FileSyncService& f, CueList& c)
+        : nodes (n), midi (m), room (r), files (f), cues (c) {}
+
     NodeManager& nodes;
     MidiLearn& midi;
     RoomSettings& room;
     FileSyncService& files;
     CueList& cues;
     juce::String selectedMac;
+    /** Affectation guidée en cours : consigne de l'étape (« 3/10 · tournez le contrôle pour… »), vide sinon. */
+    juce::String guidedLearnText;
+    /** « Effets… » d'un oiseau : le sélectionne, affiche le mixer et déplie le panneau Effets. */
+    std::function<void (const juce::String&)> onEffectsRequest;
+    std::function<void (const juce::String&)> onRenameRequest;
+
+    /** Presse-papiers des effets : un module (0..4) ou la chaîne entière (-1), avec le nom de l'oiseau source. */
+    struct FxClipboard
+    {
+        mapa_fx_config_t fx = mapa_fx_defaults();
+        int module = -1;
+        juce::String source;
+        bool filled = false;
+    };
+    FxClipboard fxClipboard;
+
+    /** Reprise douce : paramètres (FxParameters::Id, -1 = gain) dont le contrôleur physique n'a pas encore
+     *  rejoint la valeur de l'oiseau sélectionné, avec sa position normalisée (affichage « ⇠ rattraper »). */
+    std::map<int, float> fxCatchup;
+    juce::String fxCatchupMac;
 
     /** Rampe (ms) appliquée côté nœud aux changements de gain venant de l'UI/MIDI. */
     static constexpr int kGainRampMs = 40;

@@ -6,15 +6,27 @@ namespace HttpClient
 {
 namespace
 {
-/** Lit jusqu'à ce que `buf` contienne `needed` octets (ou fin / délai). */
-bool readMore (juce::StreamingSocket& s, juce::MemoryOutputStream& buf, int timeoutMs)
+// Short polls keep cancellation responsive while the ESP reads back a large SD file.
+int waitReady (juce::StreamingSocket& s, bool read, int timeoutMs, const Progress& progress, juce::int64 sent)
 {
-    if (s.waitUntilReady (true, timeoutMs) != 1)
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + timeoutMs;
+    for (;;)
+    {
+        if (progress && ! progress (sent)) return -1;
+        const int ready = s.waitUntilReady (read, 100);
+        if (ready != 0) return ready;
+        if (juce::Time::getMillisecondCounterHiRes() >= deadline) return 0;
+    }
+}
+
+bool readMore (juce::StreamingSocket& s, juce::MemoryOutputStream& buf, int timeoutMs,
+               const Progress& progress, juce::int64 sent)
+{
+    if (buf.getDataSize() > 8 * 1024 * 1024 || waitReady (s, true, timeoutMs, progress, sent) != 1)
         return false;
     char tmp[8192];
     const int n = s.read (tmp, sizeof tmp, false);
-    if (n <= 0)
-        return false;
+    if (n <= 0) return false;
     buf.write (tmp, (size_t) n);
     return true;
 }
@@ -40,13 +52,13 @@ bool decodeChunked (const char* d, int len, juce::MemoryOutputStream& out)
             ++eol;
         if (eol + 1 >= len)
             return false;
-        const int size = juce::String (d + p, (size_t) (eol - p)).upToFirstOccurrenceOf (";", false, false)
-                             .trim().getHexValue32();
+        const auto token = juce::String (d + p, (size_t) (eol - p)).upToFirstOccurrenceOf (";", false, false).trim();
+        if (token.isEmpty() || token.length() > 7 || ! token.containsOnly ("0123456789abcdefABCDEF")) return false;
+        const int size = token.getHexValue32();
         p = eol + 2;
-        if (size == 0)
-            return true;
-        if (p + size + 2 > len)
+        if (p + size + 2 > len || d[p + size] != '\r' || d[p + size + 1] != '\n')
             return false;
+        if (size == 0) return true;
         out.write (d + p, (size_t) size);
         p += size + 2;
     }
@@ -54,11 +66,14 @@ bool decodeChunked (const char* d, int len, juce::MemoryOutputStream& out)
 } // namespace
 
 Response request (const juce::String& host, int port, const juce::String& method, const juce::String& path,
-                  juce::InputStream* body, juce::int64 bodyLength, Progress progress, int timeoutMs)
+                  juce::InputStream* body, juce::int64 bodyLength, Progress progress, int timeoutMs, const juce::String& sha256)
 {
     Response r;
+    if (progress && ! progress (0)) { r.error = "annulé"_u8; return r; }
+    if (sha256.isNotEmpty() && (sha256.length() != 64 || ! sha256.containsOnly ("0123456789abcdef")))
+    { r.error = "SHA-256 invalide"; return r; }
     juce::StreamingSocket s;
-    if (! s.connect (host, port, timeoutMs))
+    if (! s.connect (host, port, juce::jmin (4000, timeoutMs)))
     {
         r.error = "connexion impossible à "_u8 + host;
         return r;
@@ -71,8 +86,9 @@ Response request (const juce::String& host, int port, const juce::String& method
          << "Connection: close\r\n";
     if (body != nullptr)
         head << "Content-Type: application/octet-stream\r\nContent-Length: " << juce::String (bodyLength) << "\r\n";
+    if (sha256.isNotEmpty()) head << "X-MAPA-SHA256: " << sha256 << "\r\n";
     head << "\r\n";
-    if (s.write (head.toRawUTF8(), (int) head.getNumBytesAsUTF8()) < 0)
+    if (s.write (head.toRawUTF8(), (int) head.getNumBytesAsUTF8()) != (int) head.getNumBytesAsUTF8())
     {
         r.error = "envoi de l'en-tête impossible"_u8;
         return r;
@@ -90,7 +106,7 @@ Response request (const juce::String& host, int port, const juce::String& method
                 r.error = "lecture du fichier local interrompue";
                 return r;
             }
-            if (s.waitUntilReady (false, 20000) != 1 || s.write (chunk.get(), n) != n)
+            if (waitReady (s, false, 20000, progress, sent) != 1 || s.write (chunk.get(), n) != n)
             {
                 r.error = "envoi interrompu (" + juce::String (sent) + " octets envoyés)"_u8;
                 return r;
@@ -106,12 +122,12 @@ Response request (const juce::String& host, int port, const juce::String& method
 
     // réponse : en-têtes puis corps (Content-Length, chunked, ou jusqu'à fermeture)
     juce::MemoryOutputStream buf;
-    const int replyTimeout = body != nullptr ? 60000 : timeoutMs; // le nœud finit d'écrire la SD
+    const int replyTimeout = body != nullptr ? juce::jmax (60000, timeoutMs) : timeoutMs; // le nœud finit d'écrire la SD
     int headerEnd = -1;
     while ((headerEnd = findHeaderEnd (buf)) < 0)
-        if (! readMore (s, buf, replyTimeout))
+        if (! readMore (s, buf, replyTimeout, progress, bodyLength))
         {
-            r.error = "pas de réponse du nœud"_u8;
+            r.error = "pas de réponse de l’oiseau"_u8;
             return r;
         }
 
@@ -141,7 +157,7 @@ Response request (const juce::String& host, int port, const juce::String& method
             r.body = juce::String::fromUTF8 (d, contentLength);
             break;
         }
-        if (! readMore (s, buf, timeoutMs))
+        if (! readMore (s, buf, replyTimeout, progress, bodyLength))
         {
             if (! chunked && contentLength < 0) // fin de connexion = fin du corps
                 r.body = juce::String::fromUTF8 (d, avail);
@@ -150,6 +166,7 @@ Response request (const juce::String& host, int port, const juce::String& method
             break;
         }
     }
+    if (progress && ! progress (bodyLength)) r.error = "annulé"_u8;
     return r;
 }
 } // namespace HttpClient
