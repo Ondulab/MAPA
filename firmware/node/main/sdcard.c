@@ -1,4 +1,5 @@
 #include "sdcard.h"
+#include "file_integrity.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -41,6 +42,23 @@ esp_err_t sdcard_mount(void)
         return err;
     }
     sdmmc_card_print_info(stdout, s_card);
+    /* Recover an interrupted FAT rename before choosing the default WAV. */
+    DIR *pending = opendir(SDCARD_BASE);
+    struct dirent *entry;
+    while (pending && (entry = readdir(pending)) != NULL) {
+        size_t len = strlen(entry->d_name);
+        if (len <= 10 || strncmp(entry->d_name, ".mapa-", 6) != 0 ||
+            strcmp(entry->d_name + len - 4, ".bak") != 0 || len - 10 > 90) continue;
+        char name[96], path[128], backup[144];
+        memcpy(name, entry->d_name + 6, len - 10);
+        name[len - 10] = 0;
+        if (!sdcard_valid_name(name)) continue;
+        snprintf(path, sizeof path, SDCARD_BASE "/%s", name);
+        snprintf(backup, sizeof backup, SDCARD_BASE "/.mapa-%s.bak", name);
+        if (mapa_file_recover(path, backup) != 0)
+            ESP_LOGE(TAG, "récupération impossible : %s", name);
+    }
+    if (pending) closedir(pending);
     sdcard_rescan();
     ESP_LOGI(TAG, "libre : %d Mo, fichier par défaut : %s", sdcard_free_mb(), s_default[0] ? s_default : "(aucun .wav)");
     return ESP_OK;
@@ -82,59 +100,6 @@ int sdcard_free_mb(void)
     if (esp_vfs_fat_info(SDCARD_BASE, &total, &freeb) != ESP_OK)
         return -1;
     return (int)(freeb / (1024 * 1024));
-}
-
-float sdcard_bench_read(size_t max_bytes, size_t chunk)
-{
-    if (!s_card || !s_default[0])
-        return 0.0f;
-    char path[128];
-    snprintf(path, sizeof path, SDCARD_BASE "/%s", s_default);
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        return 0.0f;
-    uint8_t *buf = heap_caps_malloc(chunk, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!buf) {
-        close(fd);
-        return 0.0f;
-    }
-    size_t total = 0;
-    int64_t t0 = esp_timer_get_time();
-    while (total < max_bytes) {
-        ssize_t n = read(fd, buf, chunk);
-        if (n <= 0)
-            break;
-        total += (size_t)n;
-    }
-    int64_t dt = esp_timer_get_time() - t0;
-    free(buf);
-    close(fd);
-    return dt > 0 ? (float)total / (float)dt : 0.0f; /* octets/us = Mo/s */
-}
-
-float sdcard_bench_write(size_t bytes, size_t chunk)
-{
-    if (!s_card)
-        return 0.0f;
-    const char *path = SDCARD_BASE "/.mapa_bench.tmp";
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0)
-        return 0.0f;
-    uint8_t *buf = heap_caps_malloc(chunk, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!buf) {
-        close(fd);
-        return 0.0f;
-    }
-    memset(buf, 0x5A, chunk);
-    size_t total = 0;
-    int64_t t0 = esp_timer_get_time();
-    while (total < bytes && write(fd, buf, chunk) == (ssize_t)chunk)
-        total += chunk;
-    close(fd); /* inclut la mise à jour de la FAT */
-    int64_t dt = esp_timer_get_time() - t0;
-    free(buf);
-    unlink(path);
-    return dt > 0 ? (float)total / (float)dt : 0.0f;
 }
 
 bool sdcard_valid_name(const char *name)

@@ -11,6 +11,7 @@
 
 #include "audio_engine.h"
 #include "clock_sync.h"
+#include "file_integrity.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -20,6 +21,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "net.h"
 #include "node_config.h"
 #include "sdcard.h"
 
@@ -32,10 +34,14 @@ static bool name_from_uri(const char *uri, const char *prefix, char *out, size_t
     const char *p = uri + strlen(prefix);
     const char *q = strchr(p, '?');
     size_t o = 0;
-    for (; *p && p != q && o + 1 < cap; ++p) {
-        if (*p == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
+    for (; *p && p != q; ++p) {
+        if (o + 1 >= cap) return false;
+        if (*p == '%') {
+            if (!p[1] || !p[2] || !isxdigit((unsigned char)p[1]) || !isxdigit((unsigned char)p[2])) return false;
             char hex[3] = {p[1], p[2], 0};
-            out[o++] = (char)strtol(hex, NULL, 16);
+            char decoded = (char)strtol(hex, NULL, 16);
+            if ((unsigned char)decoded < 0x20) return false;
+            out[o++] = decoded;
             p += 2;
         } else {
             out[o++] = *p == '+' ? ' ' : *p;
@@ -58,16 +64,17 @@ static void json_escape(char *dst, size_t cap, const char *src)
 
 static esp_err_t info_get(httpd_req_t *req)
 {
-    char name[64], buf[512];
+    char name[64], ssid[72], buf[640];
     json_escape(name, sizeof name, g_cfg.name);
+    json_escape(ssid, sizeof ssid, g_cfg.ssid);
     uint32_t corr, sdu, i2su;
     int32_t err;
     audio_get_stats(&corr, &sdu, &i2su, &err);
     snprintf(buf, sizeof buf,
-             "{\"mac\":\"%s\",\"name\":\"%s\",\"fw\":\"%s\",\"state\":%d,\"offset_us\":%lld,\"rtt_us\":%d,\"drift_ppm\":%.2f,"
+             "{\"mac\":\"%s\",\"name\":\"%s\",\"ssid\":\"%s\",\"cfg_source\":\"%s\",\"fw\":\"%s\",\"state\":%d,\"offset_us\":%lld,\"rtt_us\":%d,\"drift_ppm\":%.2f,"
              "\"sd_free_mb\":%d,\"sync_corrections\":%u,\"sync_error_frames\":%d,\"sd_underruns\":%u,"
              "\"i2s_underruns\":%u,\"rate_ppm\":%.1f,\"heap\":%u,\"psram_free\":%u}",
-             g_cfg.mac, name, esp_app_get_description()->version, (int)audio_state(),
+             g_cfg.mac, name, ssid, node_config_wifi_source(), esp_app_get_description()->version, (int)audio_state(),
              (long long)clock_sync_global_offset_us(), (int)clock_sync_global_rtt_us(),
              (double)clock_sync_global_drift_ppm(), sdcard_free_mb(),
              (unsigned)corr, (int)err, (unsigned)sdu, (unsigned)i2su, (double)audio_get_rate_ppm(),
@@ -77,15 +84,37 @@ static esp_err_t info_get(httpd_req_t *req)
     return httpd_resp_sendstr(req, buf);
 }
 
+static esp_err_t fx_get(httpd_req_t *req)
+{
+    mapa_fx_config_t c;
+    int32_t revision; float gain; uint32_t render_us;
+    audio_get_fx(&c, &revision, &gain, &render_us);
+    char body[1000];
+    snprintf(body, sizeof body,
+        "{\"protocol\":2,\"capabilities\":%d,\"revision\":%ld,\"enabled\":%ld,\"hpf_hz\":%.2f,\"lpf_hz\":%.2f,"
+        "\"eq\":[[%.2f,%.2f,%.4f],[%.2f,%.2f,%.4f],[%.2f,%.2f,%.4f]],"
+        "\"limiter\":%ld,\"ceiling_db\":%.2f,\"release_ms\":%.2f,\"limiter_gain\":%.5f,\"render_max_us\":%u,"
+        "\"delay\":%ld,\"delay_ms\":%.2f,\"feedback\":%.4f,\"mix\":%.4f,\"tone_hz\":%.2f,\"reverb\":%ld,\"reverb_decay\":%.3f,\"reverb_damping\":%.4f,\"reverb_mix\":%.4f,\"reverb_predelay\":%.2f,\"filters_on\":%ld,\"eq_on\":%ld,\"modules\":%ld}",
+        audio_fx_capabilities(), (long)revision, (long)c.enabled, (double)c.hpf_hz, (double)c.lpf_hz,
+        (double)c.eq[0].hz, (double)c.eq[0].db, (double)c.eq[0].q,
+        (double)c.eq[1].hz, (double)c.eq[1].db, (double)c.eq[1].q,
+        (double)c.eq[2].hz, (double)c.eq[2].db, (double)c.eq[2].q,
+        (long)c.limiter, (double)c.ceiling_db, (double)c.release_ms, (double)gain, (unsigned)render_us,
+        (long)c.delay, (double)c.delay_ms, (double)c.feedback, (double)c.mix, (double)c.tone_hz, (long)c.reverb, (double)c.reverb_decay, (double)c.reverb_damping,
+        (double)c.reverb_mix, (double)c.reverb_predelay, (long)c.filters_on, (long)c.eq_on, (long)c.modules);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, body);
+}
+
 static esp_err_t files_get(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "application/json");
     if (!sdcard_mounted())
-        return httpd_resp_sendstr(req, "{\"files\":[],\"free_mb\":-1}");
+        return httpd_resp_sendstr(req, "{\"checksum\":\"sha256\",\"files\":[],\"free_mb\":-1}");
     DIR *d = opendir(SDCARD_BASE);
     if (!d)
         return httpd_resp_send_500(req);
-    httpd_resp_sendstr_chunk(req, "{\"files\":[");
+    httpd_resp_sendstr_chunk(req, "{\"checksum\":\"sha256\",\"files\":[");
     struct dirent *e;
     bool first = true;
     char path[300], esc[200], item[300];
@@ -108,64 +137,111 @@ static esp_err_t files_get(httpd_req_t *req)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+/* Hash only on demand, outside playback: directory polling stays inexpensive. */
+static bool file_io_allowed(void *unused)
+{
+    (void)unused;
+    mapa_state_t state = audio_state();
+    return state != MAPA_STATE_PLAYING && state != MAPA_STATE_ARMED;
+}
+
+static bool hash_continue(void *unused)
+{
+    vTaskDelay(1); /* leave time for OSC, sync and the idle watchdog */
+    return file_io_allowed(unused);
+}
+
+static esp_err_t file_busy(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "409 Conflict");
+    return httpd_resp_sendstr(req, "arrêter la lecture avant de synchroniser");
+}
+
+static esp_err_t checksum_get(httpd_req_t *req)
+{
+    char name[96], path[128], hash[65], escaped[200], body[340];
+    if (!sdcard_mounted()) return httpd_resp_send_500(req);
+    if (!name_from_uri(req->uri, "/checksum/", name, sizeof name))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "nom invalide");
+    if (!file_io_allowed(NULL)) return file_busy(req);
+    snprintf(path, sizeof path, SDCARD_BASE "/%s", name);
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "absent");
+    int64_t size;
+    int result = mapa_file_sha256(path, hash, &size, hash_continue, NULL);
+    if (result == -2) return file_busy(req);
+    if (result != 0) return httpd_resp_send_500(req);
+    json_escape(escaped, sizeof escaped, name);
+    snprintf(body, sizeof body, "{\"name\":\"%s\",\"size\":%lld,\"sha256\":\"%s\"}", escaped, (long long)size, hash);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, body);
+}
+
 static esp_err_t files_put(httpd_req_t *req)
 {
-    char name[96], path[128], tmp[136];
+    char name[96], path[128], tmp[144], backup[144], expected[65] = {0};
     if (!sdcard_mounted())
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "pas de SD");
     if (!name_from_uri(req->uri, "/files/", name, sizeof name))
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "nom de fichier invalide");
+    if (!file_io_allowed(NULL)) return file_busy(req);
+    if (httpd_req_get_hdr_value_len(req, "X-MAPA-SHA256") > 0 &&
+        (httpd_req_get_hdr_value_str(req, "X-MAPA-SHA256", expected, sizeof expected) != ESP_OK ||
+         !mapa_sha256_valid(expected)))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "SHA-256 invalide");
     snprintf(path, sizeof path, SDCARD_BASE "/%s", name);
-    snprintf(tmp, sizeof tmp, "%s.part", path);
+    snprintf(tmp, sizeof tmp, SDCARD_BASE "/.mapa-%s.part", name);
+    snprintf(backup, sizeof backup, SDCARD_BASE "/.mapa-%s.bak", name);
+    if (mapa_file_recover(path, backup) != 0) return httpd_resp_send_500(req);
 
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "ouverture impossible");
     char *buf = heap_caps_malloc(IO_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    if (!buf) {
-        close(fd);
-        return httpd_resp_send_500(req);
-    }
     size_t remaining = req->content_len, total = 0, fill = 0;
-    bool ok = true;
+    bool ok = buf != NULL;
     int64_t t0 = esp_timer_get_time();
-    while (remaining > 0) {
-        /* remplit le tampon (plusieurs recv) avant d'écrire : la SD préfère les gros blocs */
+    while (ok && remaining > 0) {
+        if (!file_io_allowed(NULL)) { ok = false; break; }
         size_t want = IO_CHUNK - fill;
-        if (want > remaining)
-            want = remaining;
+        if (want > remaining) want = remaining;
         int r = httpd_req_recv(req, buf + fill, want);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT)
-            continue;
-        if (r <= 0) {
-            ok = false;
-            break;
-        }
+        /* A timeout aborts this transaction; never hold the HTTP server forever. */
+        if (r <= 0) { ok = false; break; }
         fill += (size_t)r;
         remaining -= (size_t)r;
         total += (size_t)r;
         if (fill == IO_CHUNK || remaining == 0) {
-            if (write(fd, buf, fill) != (ssize_t)fill) {
-                ok = false;
-                break;
-            }
+            if (write(fd, buf, fill) != (ssize_t)fill) { ok = false; break; }
             fill = 0;
         }
     }
     free(buf);
-    close(fd);
-    if (!ok) {
+    if (ok && fsync(fd) != 0) ok = false;
+    if (close(fd) != 0) ok = false;
+    char hash[65] = {0};
+    int64_t size = 0;
+    if (ok) ok = mapa_file_sha256(tmp, hash, &size, hash_continue, NULL) == 0 && size == (int64_t)total;
+    if (!ok || !file_io_allowed(NULL)) {
         unlink(tmp);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "écriture interrompue");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "écriture ou vérification interrompue");
     }
-    unlink(path);
-    rename(tmp, path);
+    if (expected[0] && strcmp(hash, expected) != 0) {
+        unlink(tmp);
+        httpd_resp_set_status(req, "422 Unprocessable Content");
+        return httpd_resp_sendstr(req, "SHA-256 différent : fichier précédent conservé");
+    }
+    if (mapa_file_install(tmp, path, backup) != 0) {
+        unlink(tmp);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "remplacement impossible");
+    }
     sdcard_rescan();
     int64_t dt = esp_timer_get_time() - t0;
-    ESP_LOGI(TAG, "reçu %s (%u octets) en %.1f s, %.2f Mo/s", name, (unsigned)total, (double)dt / 1e6,
-             dt > 0 ? (double)total / (double)dt : 0.0);
-    char msg[160];
-    snprintf(msg, sizeof msg, "{\"ok\":true,\"name\":\"%s\",\"size\":%u}", name, (unsigned)total);
+    ESP_LOGI(TAG, "reçu et vérifié %s (%u octets) en %.1f s", name, (unsigned)total, (double)dt / 1e6);
+    char escaped[200], msg[360];
+    json_escape(escaped, sizeof escaped, name);
+    snprintf(msg, sizeof msg, "{\"ok\":true,\"name\":\"%s\",\"size\":%u,\"sha256\":\"%s\"}", escaped, (unsigned)total, hash);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, msg);
 }
@@ -224,10 +300,83 @@ static esp_err_t ota_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* ---- réglage du réseau Wi-Fi (app, mapa_cli.py wifi, ou navigateur sur l'AP de secours) ---- */
+
+static void html_escape(char *dst, size_t cap, const char *src)
+{
+    size_t o = 0;
+    for (; *src && o + 7 < cap; ++src) {
+        const char *rep = *src == '&' ? "&amp;" : *src == '<' ? "&lt;" : *src == '>' ? "&gt;" : *src == '"' ? "&quot;" : NULL;
+        if (rep) {
+            o += (size_t)snprintf(dst + o, cap - o, "%s", rep);
+        } else {
+            dst[o++] = *src;
+        }
+    }
+    dst[o] = '\0';
+}
+
+static esp_err_t wifi_get(httpd_req_t *req)
+{
+    char ssid[200], name[200], page[1400];
+    html_escape(ssid, sizeof ssid, g_cfg.ssid);
+    html_escape(name, sizeof name, g_cfg.name);
+    snprintf(page, sizeof page,
+             "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">"
+             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>MAPA · réseau</title>"
+             "<style>body{font-family:-apple-system,sans-serif;max-width:28em;margin:2em auto;padding:0 1em;"
+             "color:#eee;background:#1c1c1e}input{width:100%%;font-size:1.1em;padding:.4em;margin:.2em 0 1em;"
+             "box-sizing:border-box}button{font-size:1.1em;padding:.5em 1.2em}p{color:#aaa}</style></head><body>"
+             "<h1>MAPA · %s</h1><p>Nœud %s · firmware %s%s</p>"
+             "<form method=\"post\" action=\"/wifi\">"
+             "<label>Réseau Wi-Fi (SSID)<input name=\"ssid\" value=\"%s\" maxlength=\"32\" required></label>"
+             "<label>Mot de passe<input name=\"password\" type=\"password\" maxlength=\"63\" "
+             "placeholder=\"vide = réseau ouvert\"></label>"
+             "<button>Enregistrer et redémarrer</button></form></body></html>",
+             name, g_cfg.mac, esp_app_get_description()->version,
+             net_fallback_ap_active() ? " · <b>réseau injoignable, point d'accès de secours</b>" : "", ssid);
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(req, page);
+}
+
+static esp_err_t wifi_post(httpd_req_t *req)
+{
+    char body[MAPA_USB_LINE_CAP];
+    if (req->content_len >= sizeof body)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "corps trop long");
+    size_t got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0)
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "lecture du corps");
+        got += (size_t)r;
+    }
+    body[got] = '\0';
+    char ssid[40], pass[72];
+    const int has_ssid = mapa_form_field(body, "ssid", ssid, sizeof ssid);
+    const int has_pass = mapa_form_field(body, "password", pass, sizeof pass);
+    if (has_ssid != 1 || has_pass < 0 || !node_config_wifi_valid(ssid, pass))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                   "SSID de 1 à 32 caractères, mot de passe vide ou de 8 à 63 caractères");
+    if (node_config_set_wifi(ssid, pass) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "enregistrement impossible : vérifier mapa.cfg, la SD ou la mémoire NVS");
+    char msg[120];
+    snprintf(msg, sizeof msg, "Réseau « %s » mémorisé, le nœud redémarre.\n", ssid);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(req, msg);
+    ESP_LOGW(TAG, "nouveau réseau « %s », redémarrage", ssid);
+    audio_stop(0, 100);
+    xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
+    return ESP_OK;
+}
+
 esp_err_t http_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.max_uri_handlers = 9;
     cfg.recv_wait_timeout = 10;
     cfg.stack_size = 6144;
     cfg.core_id = 0;
@@ -237,10 +386,14 @@ esp_err_t http_server_start(void)
         return err;
     const httpd_uri_t uris[] = {
         {.uri = "/info", .method = HTTP_GET, .handler = info_get},
+        {.uri = "/fx", .method = HTTP_GET, .handler = fx_get},
         {.uri = "/files", .method = HTTP_GET, .handler = files_get},
+        {.uri = "/checksum/*", .method = HTTP_GET, .handler = checksum_get},
         {.uri = "/files/*", .method = HTTP_PUT, .handler = files_put},
         {.uri = "/files/*", .method = HTTP_DELETE, .handler = files_delete},
         {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
+        {.uri = "/wifi", .method = HTTP_GET, .handler = wifi_get},
+        {.uri = "/wifi", .method = HTTP_POST, .handler = wifi_post},
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; ++i)
         httpd_register_uri_handler(srv, &uris[i]);

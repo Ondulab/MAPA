@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define MAPA_OSC_MAX_ARGS 24
+#define MAPA_OSC_MAX_ARGS 32
 
 typedef struct {
     char type; /* 'i' 'h' 'f' 's' */

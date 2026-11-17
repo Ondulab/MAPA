@@ -59,14 +59,6 @@ static esp_err_t bus_init(void)
 
 static esp_err_t wr(uint8_t reg, uint8_t val)
 {
-#if CONFIG_MAPA_CODEC_FROZEN
-    static bool warned;
-    if (!warned) {
-        warned = true;
-        ESP_LOGW(TAG, "CODEC FIGÉ (diagnostic) : écriture reg 0x%02x=0x%02x ignorée, comme les suivantes", reg, val);
-    }
-    return ESP_OK;
-#endif
     uint8_t buf[2] = {reg, val};
     esp_err_t err = i2c_master_transmit(s_dev, buf, sizeof buf, 50);
     if (err != ESP_OK)
@@ -112,27 +104,8 @@ mapa_codec_t codec_detect(void)
         if (i2c_master_bus_add_device(s_bus, &dcfg, &s_dev) != ESP_OK)
             s_codec = MAPA_CODEC_NONE;
     }
-    if (s_codec == MAPA_CODEC_ES8388) {
-        /* état des registres AVANT notre initialisation : après un reflash sans
-         * coupure d'alimentation, c'est la configuration laissée par le firmware
-         * précédent (ex. firmware d'usine Ai-Thinker) */
-        char line[200];
-        for (int base = 0; base <= 0x3F; base += 16) {
-            size_t n = (size_t)snprintf(line, sizeof line, "regs 0x%02x:", base);
-            for (int r = base; r < base + 16 && r <= 0x3F; ++r) {
-                uint8_t v = 0;
-                if (rd((uint8_t)r, &v) == ESP_OK)
-                    n += (size_t)snprintf(line + n, sizeof line - n, " %02x", v);
-                else
-                    n += (size_t)snprintf(line + n, sizeof line - n, " ??");
-            }
-            ESP_LOGW(TAG, "ES8388 avant init %s", line);
-        }
-    }
     return s_codec;
 }
-
-static int s_init_flags;
 
 static esp_err_t es8388_init(void)
 {
@@ -140,11 +113,9 @@ static esp_err_t es8388_init(void)
     e |= wr(ES_DACCONTROL3, 0x04);  /* mute pendant la config */
     e |= wr(ES_CONTROL2, 0x50);
     e |= wr(ES_CHIPPOWER, 0x00);    /* tout alimenté */
-    if (!(s_init_flags & 1)) {
-        e |= wr(0x35, 0xA0);        /* DLL interne désactivée (cf. ADF) */
-        e |= wr(0x37, 0xD0);
-        e |= wr(0x39, 0xD0);
-    }
+    e |= wr(0x35, 0xA0);        /* DLL : réglage ESP-ADF validé sur cette carte */
+    e |= wr(0x37, 0xD0);
+    e |= wr(0x39, 0xD0);
     e |= wr(ES_MASTERMODE, 0x00);   /* codec esclave I2S */
     e |= wr(ES_DACPOWER, 0xC0);     /* DAC et sorties coupés le temps de régler */
     e |= wr(ES_CONTROL1, 0x12);
@@ -154,14 +125,14 @@ static esp_err_t es8388_init(void)
     e |= wr(ES_DACCONTROL16, 0x00);
     e |= wr(ES_DACCONTROL17, 0x90); /* DAC gauche -> mixeur gauche, 0 dB */
     e |= wr(ES_DACCONTROL20, 0x90); /* DAC droit -> mixeur droit, 0 dB */
-    e |= wr(ES_DACCONTROL21, (s_init_flags & 2) ? 0x00 : 0x80); /* même LRCK ADC/DAC */
+    e |= wr(ES_DACCONTROL21, 0x80); /* même LRCK ADC/DAC */
     e |= wr(ES_DACCONTROL23, 0x00);
     e |= wr(ES_DACCONTROL4, 0x00);  /* volume numérique DAC 0 dB */
     e |= wr(ES_DACCONTROL5, 0x00);
     e |= codec_set_output_volume(0x1E);
     /* ADC configuré comme dans ESP-ADF, même s'il ne sert pas : avec
      * DACCONTROL21 = 0x80, le LRCK interne est celui de l'ADC, dont le format
-     * (16 bits) et le rapport d'horloge (256) doivent donc être corrects.
+     * (16 bits) et le rapport d'horloge (128 fs) doivent donc être corrects.
      * Laisser l'ADC éteint avec ses réglages par défaut faisait suspecter un
      * DAC mal cadencé (bruit énorme dès que le signal n'est pas nul). */
     e |= wr(ES_ADCPOWER, 0xFF);
@@ -183,16 +154,6 @@ static esp_err_t es8388_init(void)
     if (rd(ES_DACCONTROL1, &check) == ESP_OK)
         ESP_LOGI(TAG, "ES8388 relu DACCONTROL1 = 0x%02x (attendu 0x18, 16 bits)", check);
     return e == ESP_OK ? ESP_OK : ESP_FAIL;
-}
-
-esp_err_t codec_init_variant(mapa_codec_t codec, int flags)
-{
-    s_init_flags = flags;
-    esp_err_t e = codec_init(codec);
-    s_init_flags = 0;
-    ESP_LOGW(TAG, "codec réinitialisé, variante %d (%s%s)", flags, (flags & 1) ? "DLL active " : "",
-             (flags & 2) ? "LRCK séparés" : "");
-    return e;
 }
 
 esp_err_t codec_init(mapa_codec_t codec)
@@ -219,24 +180,6 @@ esp_err_t codec_mute(bool mute)
         return ESP_FAIL;
     v = (uint8_t)((v & ~0x04) | (mute ? 0x04 : 0x00));
     return wr(ES_DACCONTROL3, v);
-}
-
-esp_err_t codec_read_reg(uint8_t reg, uint8_t *val)
-{
-    if (s_codec != MAPA_CODEC_ES8388)
-        return ESP_ERR_NOT_SUPPORTED;
-    return rd(reg, val);
-}
-
-esp_err_t codec_write_reg(uint8_t reg, uint8_t val)
-{
-    if (s_codec == MAPA_CODEC_NONE)
-        return ESP_ERR_INVALID_STATE;
-    esp_err_t e = wr(reg, val);
-    uint8_t back = 0;
-    rd(reg, &back);
-    ESP_LOGW(TAG, "diagnostic : reg 0x%02x <- 0x%02x (relu 0x%02x)", reg, val, back);
-    return e;
 }
 
 esp_err_t codec_set_route(int route)

@@ -33,6 +33,8 @@ static void ui_task(void *arg)
         /* LED */
         if (now < s_ident_until)
             led((tick / 3) % 2 == 0);           /* ~8 Hz */
+        else if (net_fallback_ap_active())
+            led((tick / 6) % 2 == 0);           /* ~4 Hz : point d'accès de secours */
         else if (!net_wifi_connected())
             led((tick / 25) % 2 == 0);          /* 1 Hz */
         else

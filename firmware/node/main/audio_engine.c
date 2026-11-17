@@ -1,4 +1,5 @@
 #include "audio_engine.h"
+#include "audio_fx.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -8,23 +9,27 @@
 #include "board.h"
 #include "clock_sync.h"
 #include "codec.h"
-#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "hal/gpio_ll.h"
-#include "soc/gpio_reg.h"
-#include "soc/gpio_struct.h"
 #include "sdcard.h"
 #include "wav.h"
 
 static const char *TAG = "audio";
+static portMUX_TYPE s_fx_mux = portMUX_INITIALIZER_UNLOCKED;
+static mapa_fx_config_t s_fx_config;
+static int32_t s_fx_revision, s_fx_applied;
+static float s_fx_gain = 1;
+static uint32_t s_render_max_us;
+static float *s_delay_buffer;
+static float *s_reverb_buffer;
+#define DELAY_FRAMES 48002
+static mapa_audio_fx_t s_fx; /* static: keep the audio task stack small */
 
 /* ---- Paramètres ---------------------------------------------------------- */
 #define BLOCK            240     /* trames par bloc = 5 ms à 48 kHz            */
@@ -60,83 +65,6 @@ static const char *TAG = "audio";
 
 /* ---- I2S + horodatage DMA ---------------------------------------------- */
 static i2s_chan_handle_t s_tx;
-/* diagnostic : source d'horloge I2S et signaux de test */
-static volatile bool s_use_apll = true;
-static volatile bool s_reconfig_req;
-/* variante d'interface I2S (diagnostic) : voir audio_diag_variant() */
-static volatile int s_variant;
-/* Variantes de diagnostic (balayage au démarrage avec CONFIG_MAPA_BOOT_NOISE_TEST,
- * mesuré côté Mac) : la 0 est la configuration normale. */
-static const char *const s_variant_names[] = {
-    "normale (MCLK 128 fs, APLL)", "MCLK 256 fs (12,288 MHz)", "MCLK 384 fs (18,432 MHz)",
-    "MCLK 512 fs (24,576 MHz)", "Wi-Fi arrêté", "44,1 kHz (MCLK 5,6448 MHz)",
-    "codec CONTROL1 = 0x16 (VMID 50 k, référence active)", "horloge PLL 160 MHz au lieu de l'APLL"};
-#define N_VARIANTS 8
-static bool s_wifi_stopped;
-static mapa_codec_t s_codec_type;
-
-static void apply_variant_locked(void)
-{
-    const int v = s_variant;
-    i2s_std_gpio_config_t g = {
-        .mclk = BOARD_I2S_MCLK,
-        .bclk = BOARD_I2S_BCLK,
-        .ws = BOARD_I2S_WS_ES8388,
-        .dout = BOARD_I2S_DOUT_ES8388,
-        .din = I2S_GPIO_UNUSED,
-        .invert_flags = {.mclk_inv = false, .bclk_inv = false, .ws_inv = false},
-    };
-    ESP_ERROR_CHECK(i2s_channel_reconfig_std_gpio(s_tx, &g));
-    i2s_std_slot_config_t slot = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
-    ESP_ERROR_CHECK(i2s_channel_reconfig_std_slot(s_tx, &slot));
-    ESP_LOGW(TAG, "I2S variante %d : %s", v, s_variant_names[v]);
-}
-
-/* variantes codec : à appliquer horloges en marche, après i2s_start() */
-static uint8_t mclk_ratio_code(int v)
-{
-    /* DACCONTROL2 / ADCCONTROL5 : 0 = 128 fs, 2 = 256, 3 = 384, 4 = 512 */
-    if (v == 1)
-        return 0x02;
-    if (v == 2)
-        return 0x03;
-    if (v == 3)
-        return 0x04;
-    return 0x00;
-}
-
-static i2s_mclk_multiple_t mclk_multiple(int v)
-{
-    if (v == 1)
-        return I2S_MCLK_MULTIPLE_256;
-    if (v == 2)
-        return I2S_MCLK_MULTIPLE_384;
-    if (v == 3)
-        return I2S_MCLK_MULTIPLE_512;
-    return MCLK_MULTIPLE;
-}
-
-static void apply_codec_variant(void)
-{
-    const int v = s_variant;
-    codec_init_variant(s_codec_type, 0);
-    codec_write_reg(0x18, mclk_ratio_code(v));
-    codec_write_reg(0x0D, mclk_ratio_code(v));
-    if (v == 6)
-        codec_write_reg(0x00, 0x16); /* CONTROL1 : SameFs, EnRef, VMID 50 k */
-    codec_mute(false);
-    const bool want_wifi_off = v == 4;
-    if (want_wifi_off && !s_wifi_stopped) {
-        s_wifi_stopped = esp_wifi_stop() == ESP_OK;
-        ESP_LOGW(TAG, "Wi-Fi arrêté : %s", s_wifi_stopped ? "oui" : "non");
-    } else if (!want_wifi_off && s_wifi_stopped) {
-        s_wifi_stopped = false;
-        ESP_LOGW(TAG, "Wi-Fi relancé : %s", esp_err_to_name(esp_wifi_start()));
-    }
-}
-static volatile int s_diag_mode;      /* 0 = off, 1 = sinus 1 kHz, 2 = 1 LSB continu */
-static volatile float s_diag_amp;
-static volatile float s_diag_freq = 1000.0f;
 static uint32_t s_rate = DEFAULT_RATE;
 static uint64_t s_written;               /* trames écrites (tâche audio)   */
 static portMUX_TYPE s_tmux = portMUX_INITIALIZER_UNLOCKED;
@@ -186,10 +114,9 @@ static esp_err_t i2s_start(uint32_t rate, bool reconfig)
 {
     if (reconfig) {
         i2s_channel_disable(s_tx);
-        apply_variant_locked();
         i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(rate);
-        clk.clk_src = (s_use_apll && s_variant != 7) ? I2S_CLK_SRC_APLL : I2S_CLK_SRC_DEFAULT;
-        clk.mclk_multiple = mclk_multiple(s_variant);
+        clk.clk_src = I2S_CLK_SRC_APLL;
+        clk.mclk_multiple = MCLK_MULTIPLE;
         ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(s_tx, &clk));
     }
     s_rate = rate;
@@ -213,15 +140,12 @@ static esp_err_t i2s_start(uint32_t rate, bool reconfig)
     portEXIT_CRITICAL(&s_tmux);
     esp_err_t err = i2s_channel_enable(s_tx);
     ESP_LOGW(TAG, "I2S %u Hz, créneaux de 32 bits, MCLK %d fs (horloge %s), %u trames pré-chargées", (unsigned)rate,
-             (int)mclk_multiple(s_variant), (s_use_apll && s_variant != 7) ? "APLL" : "PLL", (unsigned)s_written);
+             (int)MCLK_MULTIPLE, "APLL", (unsigned)s_written);
     return err;
 }
 
 static esp_err_t i2s_setup(mapa_codec_t codec)
 {
-    esp_log_level_set("i2s_common", ESP_LOG_DEBUG);
-    esp_log_level_set("i2s_std", ESP_LOG_DEBUG);
-    esp_log_level_set("i2s", ESP_LOG_DEBUG);
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.dma_desc_num = DMA_DESC;
     chan_cfg.dma_frame_num = DMA_FRAMES;
@@ -331,8 +255,6 @@ static float s_gain_target = 0.5f;
 static uint32_t s_gain_ramp_frames;
 static bool s_gain_changed = true;
 static int64_t s_beep_until_us;
-static float s_beep_freq = 1000.0f;
-static bool s_beep_blink;
 static int64_t s_ident_start_us;
 static float s_meter_peak, s_meter_sumsq;
 static uint32_t s_meter_n;
@@ -560,15 +482,23 @@ static void audio_task(void *arg)
     double beep_phase = 0.0;
 
     i2s_start(s_rate, false);
-    double diag_phase = 0.0;
+    mapa_audio_fx_init(&s_fx, (float)s_rate, &s_fx_config);
+    mapa_audio_fx_delay_buffer(&s_fx, s_delay_buffer, DELAY_FRAMES);
+    mapa_audio_fx_reverb_buffer(&s_fx, s_reverb_buffer, MAPA_REVERB_SAMPLES);
     for (;;) {
-        if (s_reconfig_req) { /* changement de variante / d'horloge demandé (diagnostic) */
-            s_reconfig_req = false;
-            i2s_start(s_variant == 5 ? 44100 : DEFAULT_RATE, true);
-            vTaskDelay(pdMS_TO_TICKS(20));
-            apply_codec_variant();
-            continue;
+        const int64_t render_started = esp_timer_get_time();
+        mapa_fx_config_t fx_config;
+        int32_t fx_revision;
+        portENTER_CRITICAL(&s_fx_mux);
+        fx_config = s_fx_config;
+        fx_revision = s_fx_revision;
+        portEXIT_CRITICAL(&s_fx_mux);
+        if (s_fx.rate != (float)s_rate) {
+            mapa_audio_fx_init(&s_fx, (float)s_rate, &fx_config);
+            mapa_audio_fx_delay_buffer(&s_fx, s_delay_buffer, DELAY_FRAMES);
+            mapa_audio_fx_reverb_buffer(&s_fx, s_reverb_buffer, MAPA_REVERB_SAMPLES);
         }
+        mapa_audio_fx_set(&s_fx, &fx_config);
         const int64_t t0 = frame_time_local(s_written);
         const int64_t theta = clock_sync_global_offset_us();
         const int64_t t0m = t0 + theta;
@@ -586,8 +516,6 @@ static void audio_task(void *arg)
             gain_inc = (gain_target - gain) / (float)gain_steps;
         }
         const int64_t beep_until = s_beep_until_us;
-        const float beep_freq = s_beep_freq;
-        const bool beep_blink = s_beep_blink;
         const int64_t ident_start = s_ident_start_us;
         portEXIT_CRITICAL(&s_misc_mux);
 
@@ -611,6 +539,7 @@ static void audio_task(void *arg)
                 start = (int)j;
                 frac = 1.0; /* la trame source suivante (s_src[1]) sort en premier */
                 hist_l = hist_r = 0.0f;
+                mapa_audio_fx_clear(&s_fx);
                 err_f = 0.0;
                 fading = false;
                 fade = 1.0f;
@@ -701,14 +630,13 @@ static void audio_task(void *arg)
         float peak = 0.0f, sumsq = 0.0f;
         const int64_t block_now = esp_timer_get_time();
         const bool beep_on = block_now < beep_until;
-        const double beep_step = 2.0 * M_PI * beep_freq / (double)s_rate;
         for (int i = 0; i < BLOCK; ++i) {
             if (gain_steps) {
                 gain += gain_inc;
                 if (--gain_steps == 0)
                     gain = gain_target;
             }
-            float g = gain;
+            float g = c.state == MAPA_STATE_PLAYING ? gain : 0;
             if (fading) {
                 fade -= fade_inc;
                 if (fade <= 0.0f) {
@@ -716,39 +644,21 @@ static void audio_task(void *arg)
                 }
                 g *= fade;
             }
-            float l = s_tmp[2 * i] * g;
-            float r = s_tmp[2 * i + 1] * g;
+            float l = s_tmp[2 * i], r = s_tmp[2 * i + 1];
+            mapa_audio_fx_filter(&s_fx, &l, &r);
+            l *= g; r *= g;
             if (beep_on) {
-                float b;
-                if (beep_blink) {
-                    const int64_t t_rel = block_now - ident_start + ((int64_t)i * 1000000) / (int64_t)s_rate;
-                    b = ident_sample(t_rel, &beep_phase, s_rate);
-                } else {
-                    b = BEEP_AMPLITUDE * (float)sin(beep_phase);
-                    beep_phase += beep_step;
-                }
+                const int64_t t_rel = block_now - ident_start + ((int64_t)i * 1000000) / (int64_t)s_rate;
+                const float b = ident_sample(t_rel, &beep_phase, s_rate);
                 l += b;
                 r += b;
             }
-            if (s_diag_mode == 1) { /* sinus 1 kHz de test, remplace tout le reste */
-                l = r = s_diag_amp * (float)sin(diag_phase);
-                diag_phase += 2.0 * M_PI * (double)s_diag_freq / (double)s_rate;
-                if (diag_phase > 2.0 * M_PI)
-                    diag_phase -= 2.0 * M_PI;
-            } else if (s_diag_mode == 2) { /* 1 LSB continu : « presque silence » non nul */
-                l = r = 1.0f / 8388607.0f;
-            }
-            float m = fabsf(0.5f * (l + r));
-            if (m > peak)
-                peak = m;
-            sumsq += m * m;
-            if (s_diag_mode == 3) { /* motif binaire connu pour la sonde I2S */
-                s_out[2 * i] = (int32_t)0x12345678;
-                s_out[2 * i + 1] = (int32_t)0x9ABCDEF0;
-            } else {
-                s_out[2 * i] = to_i32(l);
-                s_out[2 * i + 1] = to_i32(r);
-            }
+            mapa_audio_fx_limit(&s_fx, &l, &r);
+            float p = fmaxf(fabsf(l), fabsf(r));
+            if (p > peak) peak = p;
+            sumsq += 0.5f * (l*l + r*r); /* stereo: opposite channels must not cancel the meter */
+            s_out[2 * i] = to_i32(l);
+            s_out[2 * i + 1] = to_i32(r);
         }
         if (beep_phase > 2.0 * M_PI)
             beep_phase = fmod(beep_phase, 2.0 * M_PI);
@@ -770,6 +680,12 @@ static void audio_task(void *arg)
         s_meter_n += BLOCK;
         portEXIT_CRITICAL(&s_misc_mux);
 
+        portENTER_CRITICAL(&s_fx_mux);
+        s_fx_applied = fx_revision;
+        s_fx_gain = s_fx.limiter_gain;
+        uint32_t render_us = (uint32_t)(esp_timer_get_time() - render_started);
+        if (render_us > s_render_max_us) s_render_max_us = render_us;
+        portEXIT_CRITICAL(&s_fx_mux);
         size_t wrote = 0;
         i2s_channel_write(s_tx, s_out, sizeof s_out, &wrote, portMAX_DELAY);
         s_written += wrote / BYTES_PER_FRAME;
@@ -781,6 +697,12 @@ static void audio_task(void *arg)
 /* ======================================================================== */
 esp_err_t audio_engine_start(mapa_codec_t codec)
 {
+    s_fx_config = mapa_fx_defaults();
+    s_delay_buffer = heap_caps_malloc(DELAY_FRAMES * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_reverb_buffer = heap_caps_malloc(MAPA_REVERB_SAMPLES * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_reverb_buffer) s_reverb_buffer = heap_caps_malloc(MAPA_REVERB_SAMPLES * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_reverb_buffer) ESP_LOGW(TAG, "Mémoire indisponible : réverbération désactivée");
+    if (!s_delay_buffer) ESP_LOGW(TAG, "PSRAM indisponible : délai désactivé, filtres/EQ/limiteur disponibles");
     uint32_t cap = RING_FRAMES_PSRAM;
     s_ring.buf = heap_caps_malloc((size_t)cap * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_ring.buf) {
@@ -793,7 +715,6 @@ esp_err_t audio_engine_start(mapa_codec_t codec)
     s_ring.cap = cap;
 
     s_reader_q = xQueueCreate(4, sizeof(open_cmd_t));
-    s_codec_type = codec;
     ESP_ERROR_CHECK(i2s_setup(codec));
     xTaskCreatePinnedToCore(audio_task, "audio_out", 6144, NULL, configMAX_PRIORITIES - 2, NULL, 1);
     xTaskCreatePinnedToCore(reader_task, "sd_reader", 6144, NULL, 10, NULL, 0);
@@ -854,16 +775,6 @@ void audio_identify(int duration_ms)
     portENTER_CRITICAL(&s_misc_mux);
     s_ident_start_us = esp_timer_get_time();
     s_beep_until_us = s_ident_start_us + (int64_t)duration_ms * 1000;
-    s_beep_blink = true;
-    portEXIT_CRITICAL(&s_misc_mux);
-}
-
-void audio_beep(float freq_hz, int duration_ms)
-{
-    portENTER_CRITICAL(&s_misc_mux);
-    s_beep_until_us = esp_timer_get_time() + (int64_t)duration_ms * 1000;
-    s_beep_freq = freq_hz;
-    s_beep_blink = false;
     portEXIT_CRITICAL(&s_misc_mux);
 }
 
@@ -888,115 +799,6 @@ void audio_get_meter(float *rms, float *peak)
 
 float audio_get_rate_ppm(void) { return s_rate_ppm; }
 
-void audio_diag_tone_freq(float freq_hz) { s_diag_freq = freq_hz; }
-
-void audio_diag_tone(int mode, float dbfs)
-{
-    s_diag_amp = powf(10.0f, dbfs / 20.0f);
-    s_diag_mode = mode;
-    ESP_LOGW(TAG, "diagnostic : %s", mode == 1 ? "sinus 1 kHz" : mode == 2 ? "1 LSB continu" : "arrêt");
-}
-
-/* Sonde I2S : la carte relit ses propres broches BCLK / WS / DOUT à pleine
- * vitesse pendant qu'elle émet un motif connu (G = 0x12345678, D = 0x9ABCDEF0),
- * puis journalise le train de bits vu à chaque front montant de BCLK (instant
- * où le codec échantillonne). Permet de vérifier le cadrage réel. */
-void audio_diag_probe(void)
-{
-    const int pin_bclk = BOARD_I2S_BCLK, pin_ws = BOARD_I2S_WS_ES8388, pin_d = BOARD_I2S_DOUT_ES8388;
-    gpio_ll_input_enable(&GPIO, pin_bclk);
-    gpio_ll_input_enable(&GPIO, pin_ws);
-    gpio_ll_input_enable(&GPIO, pin_d);
-    gpio_ll_input_enable(&GPIO, BOARD_I2S_MCLK);
-    const int prev_mode = s_diag_mode;
-    s_diag_mode = 3;
-    vTaskDelay(pdMS_TO_TICKS(80));
-    const int N = 12000;
-    uint32_t *buf = heap_caps_malloc(N * sizeof(uint32_t), MALLOC_CAP_INTERNAL);
-    if (!buf) {
-        s_diag_mode = prev_mode;
-        return;
-    }
-    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-    const int64_t t0 = esp_timer_get_time();
-    portENTER_CRITICAL(&mux);
-    for (int i = 0; i < N; ++i)
-        buf[i] = REG_READ(GPIO_IN_REG);
-    portEXIT_CRITICAL(&mux);
-    const int64_t dt = esp_timer_get_time() - t0;
-    s_diag_mode = prev_mode;
-
-    /* bits vus aux fronts montants de BCLK */
-    static char ws[400], d[400];
-    int nb = 0, rises = 0, min_gap = N, max_gap = 0, last_rise = -1;
-    int prev = (int)((buf[0] >> pin_bclk) & 1);
-    for (int i = 1; i < N; ++i) {
-        const int b = (int)((buf[i] >> pin_bclk) & 1);
-        if (!prev && b) {
-            if (last_rise >= 0) {
-                const int gap = i - last_rise;
-                if (gap < min_gap)
-                    min_gap = gap;
-                if (gap > max_gap)
-                    max_gap = gap;
-            }
-            last_rise = i;
-            ++rises;
-            if (nb < (int)sizeof ws - 1) {
-                ws[nb] = (char)('0' + ((buf[i] >> pin_ws) & 1));
-                d[nb] = (char)('0' + ((buf[i] >> pin_d) & 1));
-                ++nb;
-            }
-        }
-        prev = b;
-    }
-    ws[nb] = d[nb] = '\0';
-    int mclk_tr = 0;
-    for (int i = 1; i < N; ++i)
-        mclk_tr += (int)(((buf[i] ^ buf[i - 1]) >> BOARD_I2S_MCLK) & 1);
-    const int mclk_level = (int)((buf[0] >> BOARD_I2S_MCLK) & 1);
-    free(buf);
-    ESP_LOGW(TAG, "sonde MCLK (GPIO%d) : %d transitions en %d lectures (niveau initial %d) — 0 = MCLK ABSENTE",
-             BOARD_I2S_MCLK, mclk_tr, N, mclk_level);
-    ESP_LOGW(TAG, "sonde I2S : %d lectures en %lld us (%.1f MHz), %d fronts BCLK (%.3f MHz), écart %d..%d lectures",
-             N, (long long)dt, dt > 0 ? (double)N / (double)dt : 0.0, rises, dt > 0 ? (double)rises / (double)dt : 0.0,
-             min_gap, max_gap);
-    /* aligne sur le premier front où WS passe de 1 à 0 (début du canal gauche) */
-    int start = 0;
-    for (int k = 1; k < nb; ++k)
-        if (ws[k - 1] == '1' && ws[k] == '0') {
-            start = k;
-            break;
-        }
-    for (int k = start; k + 16 <= nb && k < start + 192; k += 16) {
-        char a[24], b2[24];
-        memcpy(a, ws + k, 16);
-        a[16] = '\0';
-        memcpy(b2, d + k, 16);
-        b2[16] = '\0';
-        ESP_LOGW(TAG, "sonde bit %3d  WS %s  D %s", k - start, a, b2);
-    }
-}
-
-int audio_diag_variant_count(void)
-{
-    return N_VARIANTS;
-}
-
-void audio_diag_variant(int v)
-{
-    if (v < 0 || v >= N_VARIANTS)
-        v = 0;
-    s_variant = v;
-    s_reconfig_req = true;
-}
-
-void audio_diag_clock(bool apll)
-{
-    s_use_apll = apll;
-    s_reconfig_req = true;
-}
-
 void audio_get_stats(uint32_t *sync_corrections, uint32_t *sd_underruns, uint32_t *i2s_underruns,
                      int32_t *last_error_frames)
 {
@@ -1005,3 +807,24 @@ void audio_get_stats(uint32_t *sync_corrections, uint32_t *sd_underruns, uint32_
     *i2s_underruns = s_i2s_underruns;
     *last_error_frames = s_last_err;
 }
+
+bool audio_set_fx(const mapa_fx_config_t *config, int32_t revision)
+{
+    if (!mapa_fx_valid(config) || revision < 1 || ((config->modules & MAPA_FX_DELAY) && config->delay && !s_delay_buffer) || ((config->modules & MAPA_FX_REVERB) && config->reverb && !s_reverb_buffer)) return false;
+    portENTER_CRITICAL(&s_fx_mux);
+    s_fx_config = *config;
+    s_fx_revision = revision;
+    portEXIT_CRITICAL(&s_fx_mux);
+    return true;
+}
+void audio_get_fx(mapa_fx_config_t *config, int32_t *revision, float *limiter_gain, uint32_t *render_max_us)
+{
+    portENTER_CRITICAL(&s_fx_mux);
+    *config = s_fx_config;
+    *revision = s_fx_applied;
+    *limiter_gain = s_fx_gain;
+    *render_max_us = s_render_max_us;
+    portEXIT_CRITICAL(&s_fx_mux);
+}
+
+int audio_fx_capabilities(void) { return 1 | (s_delay_buffer ? 2 : 0) | (s_reverb_buffer ? 4 : 0); }

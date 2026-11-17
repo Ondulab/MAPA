@@ -19,12 +19,13 @@ Source de vérité des constantes : [`mapa_protocol.h`](mapa_protocol.h). Codec 
 2. Le maître répond `/mapa/welcome i:proto`. Le nœud retient l'adresse du maître. Au bout de 5 s sans nouvelles, il repasse en broadcast.
 3. Quand un nœud (re)devient joignable, le maître lui pousse `/mapa/config` et `/mapa/gain`. Si une lecture est en cours, il envoie aussi `/mapa/play` avec le `t_start` d'origine, et le nœud rattrape la lecture.
 
-`/mapa/hello  s:mac s:fw s:name s:color i:rssi i:bat_mv i:sd_free_mb i:state h:offset_us i:rtt_us s:default_file i:codec i:psram_kb i:proto`
+`/mapa/hello  s:mac s:fw s:name s:color i:rssi i:bat_mv i:sd_free_mb i:state h:offset_us i:rtt_us s:default_file i:codec i:psram_kb i:proto i:fx_proto i:fx_caps`
 
 - `state` : 0 repos, 1 armé, 2 lecture, 3 erreur
 - `codec` : 0 aucun, 1 ES8388, 2 AC101
 - `sd_free_mb` : -1 sans carte
 - `bat_mv` : 0 tant que la mesure n'est pas câblée
+- Champs optionnels depuis 0.2.4 : `fx_proto=1` (0.2.4), `fx_proto=2` depuis 0.2.5 ; `fx_caps` bit 0 = filtres/EQ/limiteur, bit 1 = délai, bit 2 = réverbération (buffers disponibles). Les anciens nœuds valent 0 pour ces champs.
 
 ## Synchro d'horloge
 
@@ -53,7 +54,8 @@ nœud : t4 à la réception
 | `/mapa/identify` | `i:duration_ms` | LED rapide et arpège la-do#-mi (880/1109/1319 Hz) répété toutes les 0,9 s, impossible à confondre avec un contenu. |
 | `/mapa/config` | `s:name s:color` | Stockés en NVS, écrits seulement s'ils changent. |
 | `/mapa/audio/out` | `i:pa i:route i:out_vol_db` | Sortie analogique : ampli HP intégré on/off ; sorties actives (0 = casque/ligne + HP, 1 = casque/ligne seul, 2 = HP seuls) ; volume analogique du codec en dB (0 = nominal). Stocké en NVS, poussé par le maître à la connexion. |
-| `/mapa/fx/hpf`, `/mapa/fx/eq`, `/mapa/matrix` | | Réservés (phases 2 et 3). |
+| `/mapa/fx/set` | Configuration complète (voir ci-dessous) | Effets sur le nœud, RAM ; sauvegarde côté session maître. |
+| `/mapa/fx/hpf`, `/mapa/fx/eq`, `/mapa/matrix` | | Réservés ; utiliser `/mapa/fx/set` pour les effets. |
 
 ## Nœud → maître
 
@@ -62,16 +64,92 @@ nœud : t4 à la réception
 | `/mapa/meter` | `f:rms f:peak` | 20 Hz, si un maître est présent |
 | `/mapa/key` | `i:key i:pressed` | Appui sur KEY1 : l'app sélectionne le nœud |
 
+## Effets sur l'oiseau (firmware 0.2.5, protocole FX v2)
+
+Une commande atomique `/mapa/fx/set` remplace toute la chaîne :
+
+```
+i:revision i:enabled f:hpf_hz f:lpf_hz
+f:eq0_hz f:eq0_db f:eq0_q f:eq1_hz f:eq1_db f:eq1_q f:eq2_hz f:eq2_db f:eq2_q
+i:limiter f:ceiling_db f:release_ms i:delay f:delay_ms f:feedback f:mix f:tone_hz
+i:reverb f:reverb_decay f:reverb_damping f:reverb_mix f:reverb_predelay
+i:filters_on i:eq_on i:modules
+```
+
+29 arguments, types exacts : `ii` + 11 × `f` + `iffiffffiffffiii`. `revision` positif est un identifiant de demande, pas un compteur global persistant. Valeurs manquantes, types incorrects, NaN/Inf ou hors plage : paquet ignoré en entier. Définition/codec partagés : `mapa_fx.[ch]`. Le firmware accepte encore les 21 arguments v1 : les nouveaux champs prennent alors leurs valeurs par défaut (réverbération désactivée). L'app v2 exige un nœud v2 ; elle signale les firmwares antérieurs sans envoyer de paquet incompatible. Le codec OSC accepte au maximum 32 arguments.
+
+- `enabled`, `limiter`, `delay`, `reverb`, `filters_on`, `eq_on` : 0/1. `enabled=0` contourne toute la chaîne.
+- `modules` : masque de présence (1 filtres, 2 EQ, 4 écho, 8 réverbération, 16 limiteur), 31 par défaut. Un module absent est contourné ; ses paramètres sont conservés. Chaque module a aussi son activation indépendante. Ordre fixe, une instance de chaque effet.
+- HPF/LPF : 0 = off, sinon 20–20000 Hz, Butterworth 12 dB/octave ; fréquences effectives limitées à 0,45 × fréquence d'échantillonnage.
+- Trois EQ en cloche : 20–20000 Hz, −12 à +12 dB, Q 0,25–8. Gain 0 = bypass de la bande.
+- Limiteur stéréo lié de crêtes numériques : plafond −18 à −0,3 dBFS, relâchement 20–1000 ms, attaque immédiate, sans anticipation ni gain automatique. Ne mesure ni les crêtes inter-échantillons, ni la puissance du HP, ni le gain analogique de sortie.
+- Écho stéréo : 20–1000 ms, feedback 0–0,85, dosage humide 0–0,6, filtre passe-bas des répétitions 200–12000 Hz. Buffer PSRAM d'environ 375 Kio ; si absent, une demande avec délai actif est refusée.
+- Réverbération stéréo : FDN à quatre lignes, matrice Hadamard orthonormale, pertes par ligne et diffusion en entrée. `reverb_decay` 0,2–8 s (RT60 nominal aux basses fréquences), `reverb_damping` 0–1 (absorption des aigus), `reverb_mix` 0–0,6, `reverb_predelay` 0–100 ms. Chemin humide à Fs/4 (11,025/12 kHz), deux pôles passe-bas avant décimation et reconstruction linéaire. Buffer fourni d’environ 20 Kio, RAM interne préférée avec secours PSRAM, sans allocation dans le rendu. Le chemin direct, les EQ et l’écho restent à pleine fréquence. Une activation sans buffer est refusée. Dosage, pertes et pré-délai changent progressivement.
+
+Ordre : source rééchantillonnée → HPF → LPF → EQ ×3 → écho → réverbération → fader/fondu → signal Identifier → limiteur → vumètre → I2S. Le signal Identifier contourne filtres/écho/réverbération mais passe par le limiteur. STOP et fin de fichier coupent aussi les queues d'écho et de réverbération ; un nouveau départ vide l'historique. Les filtres changent par fondu de 20 ms entre deux banques, les temps d'écho par fondu entre deux positions de lecture. Le chemin direct n'ajoute aucun tampon de retard.
+
+Le nœud renvoie à 10 Hz `/mapa/fx/state i:revision f:limiter_gain i:render_max_us`. Révision 0 = valeurs initiales ; une révision reçue est publiée une fois prise en charge par la tâche audio (la transition de 20 ms peut encore se terminer). Le maître regroupe les gestes à 10 Hz et répète tant que l'accusé manque ; un accusé ancien ne confirme pas la nouvelle demande. Les réglages restent en RAM sur l'ESP ; l'app les sauvegarde dans la session JSON et les repousse à la reconnexion. Après redémarrage sans maître, valeurs neutres : HPF/LPF off, EQ plats, écho/limiteur off.
+
+`GET /fx` expose aussi les valeurs et les capacités. `python3 tools/mapa_cli.py fx IP` les lit ; `fx IP --config fichier.json` applique un objet au même format (app maître fermée, sinon elle restaure ses propres réglages).
+
 ## HTTP (nœud)
 
 ```
+GET    /fx            → configuration des effets, révision appliquée, réduction du limiteur et render_max_us (0.2.4+)
 GET    /info          → {"mac","name","fw","state","offset_us","rtt_us","drift_ppm","sd_free_mb","sync_corrections","sync_error_frames",…}
-GET    /files         → {"files":[{"name","size"}],"free_mb","default"}
-PUT    /files/<nom>   corps = fichier (écrit en .part puis renommé)
+GET    /files         → {"checksum":"sha256","files":[{"name","size"}],"free_mb","default"}
+GET    /checksum/<nom> → {"name","size","sha256"} (0.2.3+)
+PUT    /files/<nom>   corps = fichier ; X-MAPA-SHA256: <64 hex minuscules>
+                      → {"ok":true,"name","size","sha256"} après relecture SD (0.2.3+)
 DELETE /files/<nom>
 POST   /ota           corps = firmware .bin, redémarre ensuite
+GET    /wifi          page HTML de réglage du réseau (navigateur)
+POST   /wifi          corps application/x-www-form-urlencoded : ssid=…&password=… (vide = ouvert) ;
+                      mapa.cfg mis à jour si présent, sinon NVS ; redémarre ensuite (200, 400 si invalide, 500 si écriture impossible)
 ```
+
+`/info` contient aussi `"ssid"`, le réseau configuré, et `"cfg_source"` (`sd`, `nvs`, `default`, `sd-error`). Depuis 0.2.2, `mapa.cfg` valide est prioritaire à chaque démarrage. Les changements USB/HTTP mettent le fichier à jour s’il existe, avec copie NVS de secours ; sinon NVS seule. Une erreur SD refuse l’enregistrement. Un fichier invalide/illisible déclenche directement l’AP de secours plutôt que de rejoindre un ancien réseau.
+
+### Synchronisation des fichiers (0.2.3+)
+
+L'app vérifie le contenu SHA-256 au clic sur « Synchroniser », même quand le nom et la taille sont identiques. Les empreintes sont recalculées à chaque demande ; le sondage périodique `/files` reste une simple liste. « Présent · à vérifier » indique uniquement la présence, et la colonne Transfert confirme le résultat de la dernière synchronisation. Un firmware plus ancien demande une mise à jour, sans envoi automatique.
+
+`GET /checksum/<nom>` renvoie 404 si absent, 409 si la lecture audio est armée/en cours, 500 en cas d'erreur SD. `PUT` refuse également de démarrer pendant la lecture et s'interrompt si celle-ci commence. Après écriture et fermeture, le nœud relit le fichier temporaire et compare son SHA-256 à l'en-tête attendu ; 422 si différent, avec ancien fichier conservé. L'en-tête reste optionnel pour les anciens clients, mais le nœud renvoie toujours l'empreinte relue. L'app et le CLI exigent cette confirmation avant de signaler le succès.
+
+Les fichiers temporaires `.mapa-<nom>.part` et de sauvegarde `.mapa-<nom>.bak` sont cachés de la liste. Le remplacement conserve la sauvegarde jusqu'à installation du nouveau fichier. Au démarrage, une sauvegarde est restaurée si le fichier final manque, sinon supprimée. Cela couvre les interruptions entre les renommages FAT ; ce n'est pas une garantie contre une corruption physique du système de fichiers.
+
+### Réseau de secours
+
+Sans adresse IP pendant 30 s (réseau absent ou mot de passe faux), le nœud ouvre le point d'accès
+WPA2 `MAPA-xxxx` (xxxx = quatre derniers hexas de la MAC, mot de passe `acousmonium`), adresse
+192.168.4.1, et y diffuse `/mapa/hello` : l'app le voit dès que le Mac rejoint ce réseau et peut le
+régler normalement. Il retente son réseau toutes les 30 s et ferme le point d'accès dès qu'il le retrouve.
+
+Depuis 0.2.2, les commandes expérimentales `/mapa/diag` ont été retirées. `/mapa/audio/out` reste disponible, notamment le gain analogique +3 dB (registre ES8388 0x20) ; les faders numériques ne sont pas affectés.
 
 ## Flux audio, mode 3 (réservé)
 
+Voir aussi la console USB ci-dessous, indépendante du réseau OSC/HTTP.
+
 En-tête `mapa_stream_header_t` de 24 octets en little-endian, puis la charge utile PCM16, IMA-ADPCM ou Opus.
+
+## Console USB (firmware 0.2.1+)
+
+UART0 via le pont USB-série de la carte, **115200 bauds, 8N1**, sans contrôle de flux. Le client n'actionne pas DTR/RTS et garde le port ouvert entre lecture et écriture. Un seul lecteur à la fois (app, CLI ou moniteur). Les commandes UTF-8 se terminent par LF ; CR est ignoré pour accepter CRLF. Maximum : 511 octets hors LF (`MAPA_USB_LINE_CAP = 512`). Une ligne trop longue ou contenant NUL est rejetée entièrement jusqu'au LF, sans exécuter sa fin.
+
+| Commande | Réponse et effet |
+|---|---|
+| `info` | `@mapa info proto=1&mac=…&name=…&ssid=…&fw=…&ip=…&ap=0&cfg_source=sd` ; aucune écriture, aucun mot de passe renvoyé. `ip=0.0.0.0` sans adresse ; `ap=1` si le secours est actif. |
+| `config ssid=…&password=…` | `@mapa ok …` après mise à jour de mapa.cfg s’il existe, sinon NVS, puis redémarrage. `password=` est requis et signifie réseau ouvert. |
+| `config name=…` | Renomme sans redémarrer (option console ; nom ≤ 31 octets UTF-8). `name` est aussi optionnel dans une configuration Wi-Fi. |
+| `reboot` | `@mapa ok …`, puis redémarrage. |
+
+Les valeurs utilisent `application/x-www-form-urlencoded` : UTF-8 puis `%HH`, espace `%20` ou `+` ; un `+` littéral s'écrit `%2B`. Le décodeur commun USB/HTTP refuse les champs trop longs, les doublons, `%` incomplets, NUL et caractères de contrôle. SSID 1–32 octets, mot de passe vide ou 8–63 octets. Les espaces du SSID et du mot de passe sont conservés.
+
+Les erreurs sont préfixées `@mapa err ` ; les journaux ESP-IDF restent présents sur la même liaison et doivent être ignorés par le client. `@mapa ready mac=…` annonce le démarrage de la console. Ni les commandes brutes ni les mots de passe ne sont recopiés dans les réponses. Le client vérifie `proto=1` avec `info` avant d'envoyer une configuration. Il peut répéter `info` pendant le démarrage, mais **ne répète jamais automatiquement `config`** si l'accusé manque : relire l'état avant de réessayer. `ok` confirme l'enregistrement, pas l'obtention d'une IP.
+
+Implémentations : `protocol/mapa_config.[ch]` (formulaires et cadrage), `firmware/node/main/console.c`, `app/source/nodes/SerialWifi.cpp`, `tools/mapa_usb.py` (`mapa_cli.py usb`). Tests hôte : `./scripts/run_tests.sh` (ports virtuels, sans matériel).
+
+### Installation du firmware par USB
+
+Hors protocole MAPA : l'app parle directement au bootloader ROM de l'ESP32 (protocole série d'esptool en mode sans stub, 115200 bauds puis `CHANGE_BAUDRATE`), dans `app/source/nodes/SerialFlasher.cpp`. Les images et leurs offsets viennent de `flasher_args.json` du dossier build (bootloader 0x1000, table de partitions 0x8000, données OTA 0xf000, application 0x20000). Chaque image est envoyée compressée (zlib, `FLASH_DEFL_*`), ou brute si la ROM refuse, et vérifiée par `SPI_FLASH_MD5`. C'est la seule opération qui actionne DTR/RTS (passage en mode téléchargement, puis redémarrage). La console USB ci-dessus reprend la main dès le redémarrage. Test hôte avec une ROM simulée : `app/test/test_serial_flasher.py`.

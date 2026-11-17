@@ -1,5 +1,6 @@
 #include "node_config.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -10,69 +11,52 @@
 #include "sdkconfig.h"
 #include "board.h"
 #include "codec.h"
+#include "mapa_config.h"
+#include "config_file.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "cfg";
 
 node_config_t g_cfg;
+static SemaphoreHandle_t s_config_mutex;
+static const char *s_wifi_source = "default";
+const char *node_config_wifi_source(void) { return s_wifi_source; }
 
 static void copy(char *dst, size_t cap, const char *src)
 {
+    if (dst == src) return;
     snprintf(dst, cap, "%s", src ? src : "");
 }
 
-/* retire espaces, tabulations, CR/LF et BOM UTF-8 en tête et en fin ; renvoie le début */
-static char *strip(char *s)
+static bool nvs_write_wifi(const char *ssid, const char *password)
 {
-    if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
-        s += 3;
-    while (*s == ' ' || *s == '\t')
-        ++s;
-    size_t l = strlen(s);
-    while (l && (s[l - 1] == '\n' || s[l - 1] == '\r' || s[l - 1] == ' ' || s[l - 1] == '\t'))
-        s[--l] = '\0';
-    return s;
+    nvs_handle_t h;
+    if (nvs_open("mapa", NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    esp_err_t err = nvs_set_str(h, "ssid", ssid);
+    if (err == ESP_OK) err = nvs_set_str(h, "pass", password);
+    if (err == ESP_OK) nvs_erase_key(h, "sdsig"); /* ancienne règle de priorité supprimée */
+    const bool ok = err == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
 }
 
-static void load_sd_file(void)
+static void nvs_write_name_color(void)
 {
-    if (!sdcard_mounted())
-        return;
-    FILE *f = fopen(SDCARD_BASE "/mapa.cfg", "r");
-    if (!f) {
-        ESP_LOGI(TAG, "pas de mapa.cfg sur la SD");
-        return;
+    nvs_handle_t h;
+    if (nvs_open("mapa", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "name", g_cfg.name);
+        nvs_set_str(h, "color", g_cfg.color);
+        nvs_commit(h);
+        nvs_close(h);
     }
-    char raw[160];
-    int n = 0;
-    while (fgets(raw, sizeof raw, f)) {
-        char *line = strip(raw);
-        if (line[0] == '#' || line[0] == '\0')
-            continue;
-        char *eq = strchr(line, '=');
-        if (!eq)
-            continue;
-        *eq = '\0';
-        const char *k = strip(line), *v = strip(eq + 1);
-        if (strcmp(k, "ssid") == 0)
-            copy(g_cfg.ssid, sizeof g_cfg.ssid, v);
-        else if (strcmp(k, "password") == 0)
-            copy(g_cfg.password, sizeof g_cfg.password, v);
-        else if (strcmp(k, "name") == 0)
-            copy(g_cfg.name, sizeof g_cfg.name, v);
-        else {
-            ESP_LOGW(TAG, "mapa.cfg : clé inconnue « %s »", k);
-            continue;
-        }
-        ESP_LOGI(TAG, "mapa.cfg : %s défini", k);
-        ++n;
-    }
-    fclose(f);
-    if (n == 0)
-        ESP_LOGW(TAG, "mapa.cfg ne contient aucune ligne active (toutes commentées ?)");
 }
 
 void node_config_load(void)
 {
+    s_config_mutex = xSemaphoreCreateMutex();
+    configASSERT(s_config_mutex);
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(g_cfg.mac, sizeof g_cfg.mac, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4],
@@ -100,27 +84,90 @@ void node_config_load(void)
         nvs_get_str(h, "name", g_cfg.name, &n);
         n = sizeof g_cfg.color;
         nvs_get_str(h, "color", g_cfg.color, &n);
+        n = sizeof g_cfg.ssid;
+        if (nvs_get_str(h, "ssid", g_cfg.ssid, &n) == ESP_OK) s_wifi_source = "nvs";
+        n = sizeof g_cfg.password;
+        nvs_get_str(h, "pass", g_cfg.password, &n);
         nvs_close(h);
     }
-    load_sd_file();
+
+    config_file_t sd;
+    const int sd_result = sdcard_mounted() ? config_file_read(SDCARD_BASE "/mapa.cfg", &sd) : CONFIG_FILE_ABSENT;
+    if (sd_result == CONFIG_FILE_OK) {
+        if (sd.has_wifi) {
+            const bool changed = strcmp(g_cfg.ssid, sd.ssid) || strcmp(g_cfg.password, sd.password);
+            copy(g_cfg.ssid, sizeof g_cfg.ssid, sd.ssid);
+            copy(g_cfg.password, sizeof g_cfg.password, sd.password);
+            s_wifi_source = "sd";
+            if (changed && !nvs_write_wifi(sd.ssid, sd.password))
+                ESP_LOGW(TAG, "réseau SD appliqué ; copie de secours NVS impossible");
+            ESP_LOGI(TAG, "mapa.cfg fait foi : réseau « %s »", g_cfg.ssid);
+        }
+        if (sd.has_name && strcmp(g_cfg.name, sd.name)) {
+            copy(g_cfg.name, sizeof g_cfg.name, sd.name);
+            nvs_write_name_color();
+        }
+    } else if (sd_result < 0) {
+        /* Ne pas rejoindre silencieusement un ancien réseau si le fichier fait foi
+         * mais n'est pas lisible/valide. L'USB et le point d'accès restent utilisables. */
+        g_cfg.ssid[0] = g_cfg.password[0] = 0;
+        s_wifi_source = "sd-error";
+        ESP_LOGE(TAG, "mapa.cfg illisible ou invalide : corriger le fichier ou le Wi-Fi par USB");
+    }
     ESP_LOGI(TAG, "nœud %s, nom « %s », réseau « %s » (mot de passe : %d caractères)", g_cfg.mac, g_cfg.name,
              g_cfg.ssid, (int)strlen(g_cfg.password));
 }
 
-void node_config_set_identity(const char *name, const char *color)
+bool node_config_wifi_valid(const char *ssid, const char *password)
 {
-    if (strcmp(name, g_cfg.name) == 0 && strcmp(color, g_cfg.color) == 0)
-        return; /* rien à écrire : évite d'user la flash à chaque reconnexion */
+    return mapa_wifi_valid(ssid, password);
+}
+
+esp_err_t node_config_set_wifi(const char *ssid, const char *password)
+{
+    if (!node_config_wifi_valid(ssid, password))
+        return ESP_ERR_INVALID_ARG;
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    const int sd_result = sdcard_mounted() ? config_file_write_wifi(SDCARD_BASE "/mapa.cfg", ssid, password)
+                                         : CONFIG_FILE_ABSENT;
+    if (sd_result < 0) {
+        xSemaphoreGive(s_config_mutex);
+        ESP_LOGE(TAG, "Wi-Fi non enregistré : écriture/validation de mapa.cfg impossible");
+        return ESP_FAIL;
+    }
+    const bool nvs_ok = nvs_write_wifi(ssid, password);
+    if (sd_result == CONFIG_FILE_ABSENT && !nvs_ok) {
+        xSemaphoreGive(s_config_mutex);
+        return ESP_FAIL;
+    }
+    copy(g_cfg.ssid, sizeof g_cfg.ssid, ssid);
+    copy(g_cfg.password, sizeof g_cfg.password, password);
+    s_wifi_source = sd_result == CONFIG_FILE_OK ? "sd" : "nvs";
+    if (!nvs_ok) ESP_LOGW(TAG, "mapa.cfg enregistré ; copie de secours NVS impossible");
+    ESP_LOGI(TAG, "réseau « %s » enregistré dans %s", g_cfg.ssid, sd_result == CONFIG_FILE_OK ? "mapa.cfg" : "NVS");
+    xSemaphoreGive(s_config_mutex);
+    return ESP_OK;
+}
+
+esp_err_t node_config_set_identity(const char *name, const char *color)
+{
+    if (xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (strcmp(name, g_cfg.name) == 0 && strcmp(color, g_cfg.color) == 0) {
+        xSemaphoreGive(s_config_mutex);
+        return ESP_OK;
+    }
+    if (strcmp(name, g_cfg.name) && sdcard_mounted() &&
+        config_file_write_name(SDCARD_BASE "/mapa.cfg", name) < 0) {
+        xSemaphoreGive(s_config_mutex);
+        ESP_LOGE(TAG, "nom non enregistré : écriture de mapa.cfg impossible");
+        return ESP_FAIL;
+    }
     copy(g_cfg.name, sizeof g_cfg.name, name);
     copy(g_cfg.color, sizeof g_cfg.color, color);
-    nvs_handle_t h;
-    if (nvs_open("mapa", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_str(h, "name", g_cfg.name);
-        nvs_set_str(h, "color", g_cfg.color);
-        nvs_commit(h);
-        nvs_close(h);
-    }
+    nvs_write_name_color();
     ESP_LOGI(TAG, "identité : « %s » %s", g_cfg.name, g_cfg.color);
+    xSemaphoreGive(s_config_mutex);
+    return ESP_OK;
 }
 
 void node_config_apply_audio_out(void)

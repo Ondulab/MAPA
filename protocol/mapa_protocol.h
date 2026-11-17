@@ -16,6 +16,11 @@ extern "C" {
 
 #define MAPA_PROTOCOL_VERSION 1
 
+/* Console USB : UART0, 8N1, sans contrôle de flux ; lignes UTF-8 terminées par LF. */
+#define MAPA_USB_PROTOCOL_VERSION 1
+#define MAPA_USB_BAUD 115200
+#define MAPA_USB_LINE_CAP 512
+
 /* ---- Ports ------------------------------------------------------------- */
 #define MAPA_PORT_NODE_CTRL   9000  /* OSC/UDP, node listens               */
 #define MAPA_PORT_MASTER_CTRL 9001  /* OSC/UDP, master listens (broadcast) */
@@ -25,7 +30,7 @@ extern "C" {
 /* ---- OSC addresses: node -> master ------------------------------------- */
 /* /mapa/hello  s:mac s:fw s:name s:color i:rssi i:bat_mv i:sd_free_mb
  *              i:state h:offset_us i:rtt_us s:default_file i:codec
- *              i:psram_kb i:proto                       (1 Hz, broadcast)  */
+ *              i:psram_kb i:proto i:fx_proto i:fx_caps   (1 Hz, broadcast)  */
 #define MAPA_OSC_HELLO      "/mapa/hello"
 /* /mapa/sync/ping  h:t1 (node clock, us)                                    */
 #define MAPA_OSC_SYNC_PING  "/mapa/sync/ping"
@@ -54,12 +59,11 @@ extern "C" {
  *   pa : ampli HP intégré 0/1 ; route : 0 = casque/ligne + HP, 1 = casque/ligne
  *   seul (LOUT1/ROUT1), 2 = HP seuls (LOUT2/ROUT2) ; out_vol_db : -45..+4 (0 = nominal) */
 #define MAPA_OSC_AUDIO_OUT  "/mapa/audio/out"
-/* /mapa/diag  s:cmd i:arg — diagnostic audio :
- *   "tone" arg = niveau dBFS du sinus 1 kHz (0 = arrêt) ; "lsb" = 1 LSB continu ;
- *   "clk" arg = 1 APLL / 0 PLL standard ;
- *   "reg" arg = (registre << 8) | valeur (écriture codec) ; "codec" = réinitialise le codec */
-#define MAPA_OSC_DIAG       "/mapa/diag"
-/* /mapa/fx/hpf  f:freq_hz (0 = bypass)                                       */
+/* FX v1: atomic configuration, 21 arguments; see mapa_fx.h / PROTOCOL.md.
+ * state: i:revision f:limiter_gain i:render_max_us (10 Hz). */
+#define MAPA_OSC_FX_SET     "/mapa/fx/set"
+#define MAPA_OSC_FX_STATE   "/mapa/fx/state"
+#define MAPA_FX_PROTOCOL_VERSION 2
 #define MAPA_OSC_FX_HPF     "/mapa/fx/hpf"
 /* /mapa/fx/eq  i:band f:freq f:gain_db f:q                                   */
 #define MAPA_OSC_FX_EQ      "/mapa/fx/eq"

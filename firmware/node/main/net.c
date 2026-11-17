@@ -29,6 +29,14 @@ static const char *TAG = "net";
 
 static esp_netif_t *s_netif;
 static volatile bool s_connected;
+/* Point d'accès de secours : ouvert quand le réseau est injoignable, pour
+ * régler le Wi-Fi depuis l'app (hello diffusé sur 192.168.4.x) ou un navigateur. */
+static esp_netif_t *s_ap_netif;
+static volatile bool s_ap_active;
+static int64_t s_last_ip_us; /* dernier instant avec une IP (ou le démarrage) */
+#define FALLBACK_AP_AFTER_US (30 * 1000000LL)
+#define FALLBACK_AP_RETRY_US (30 * 1000000LL) /* tentatives STA espacées : chaque scan coupe l'AP */
+#define FALLBACK_AP_PASSWORD "acousmonium"
 static int s_sock = -1;
 static struct sockaddr_in s_master;
 static volatile bool s_has_master;
@@ -40,17 +48,60 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (node_config_wifi_valid(g_cfg.ssid, g_cfg.password)) esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         if (s_connected)
             ESP_LOGW(TAG, "Wi-Fi perdu, reconnexion…");
         s_connected = false;
-        esp_wifi_connect(); /* réessaie (chaque tentative prend quelques secondes) */
+        if (!s_ap_active && node_config_wifi_valid(g_cfg.ssid, g_cfg.password))
+            esp_wifi_connect(); /* réessaie (chaque tentative prend quelques secondes) */
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         ESP_LOGW(TAG, "Wi-Fi « %s » connecté, IP " IPSTR, g_cfg.ssid, IP2STR(&e->ip_info.ip));
         s_connected = true;
+        s_last_ip_us = esp_timer_get_time();
+        if (s_ap_active) {
+            s_ap_active = false;
+            esp_wifi_set_mode(WIFI_MODE_STA);
+            ESP_LOGW(TAG, "réseau retrouvé : point d'accès de secours fermé");
+        }
     }
+}
+
+static void start_fallback_ap(void)
+{
+    if (!s_ap_netif)
+        s_ap_netif = esp_netif_create_default_wifi_ap();
+    wifi_config_t ap = {0};
+    snprintf((char *)ap.ap.ssid, sizeof ap.ap.ssid, "MAPA-%c%c%c%c", g_cfg.mac[12], g_cfg.mac[13], g_cfg.mac[15],
+             g_cfg.mac[16]);
+    ap.ap.ssid_len = (uint8_t)strlen((char *)ap.ap.ssid);
+    snprintf((char *)ap.ap.password, sizeof ap.ap.password, "%s", FALLBACK_AP_PASSWORD);
+    ap.ap.channel = 1;
+    ap.ap.max_connection = 4;
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK || esp_wifi_set_config(WIFI_IF_AP, &ap) != ESP_OK) {
+        ESP_LOGE(TAG, "point d'accès de secours impossible");
+        return;
+    }
+    s_ap_active = true;
+    ESP_LOGW(TAG, "réseau « %s » injoignable depuis %d s : point d'accès de secours « %s » (mot de passe %s), "
+                  "réglage depuis l'app ou sur http://192.168.4.1/wifi",
+             g_cfg.ssid, (int)(FALLBACK_AP_AFTER_US / 1000000), (char *)ap.ap.ssid, FALLBACK_AP_PASSWORD);
+}
+
+bool net_fallback_ap_active(void) { return s_ap_active; }
+
+void net_ip_string(char *out, size_t cap)
+{
+    esp_netif_ip_info_t ip;
+    esp_netif_t *nif = s_connected ? s_netif : (s_ap_active ? s_ap_netif : NULL);
+    if (!nif || esp_netif_get_ip_info(nif, &ip) != ESP_OK || ip.ip.addr == 0) {
+        if (cap)
+            snprintf(out, cap, "0.0.0.0");
+        return;
+    }
+    snprintf(out, cap, IPSTR, IP2STR(&ip.ip));
 }
 
 static esp_err_t wifi_start(void)
@@ -74,10 +125,13 @@ static esp_err_t wifi_start(void)
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+    const bool valid = node_config_wifi_valid(g_cfg.ssid, g_cfg.password);
+    if (valid) ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
+    s_last_ip_us = esp_timer_get_time();
     /* Pas de modem-sleep : sinon 100 ms+ de latence et une synchro inutilisable */
     esp_wifi_set_ps(WIFI_PS_NONE);
+    if (!valid) start_fallback_ap();
     ESP_LOGI(TAG, "connexion au Wi-Fi « %s » (%s)…", g_cfg.ssid, host);
     return ESP_OK;
 }
@@ -115,18 +169,19 @@ static void send_hello(void)
         const esp_app_desc_t *d = esp_app_get_description();
         snprintf(fw, sizeof fw, "%s · %.6s %.5s", d->version, d->date, d->time);
     }
-    int len = mapa_osc_build(buf, sizeof buf, MAPA_OSC_HELLO, "ssssiiiihisiii", g_cfg.mac,
+    int len = mapa_osc_build(buf, sizeof buf, MAPA_OSC_HELLO, "ssssiiiihisiiiii", g_cfg.mac,
                              fw, g_cfg.name, g_cfg.color, rssi, 0,
                              sdcard_free_mb(), (int)audio_state(), (int64_t)clock_sync_global_offset_us(),
                              (int)clock_sync_global_rtt_us(), sdcard_default_file(), (int)s_codec_for_hello,
-                             psram_kb, MAPA_PROTOCOL_VERSION);
+                             psram_kb, MAPA_PROTOCOL_VERSION, MAPA_FX_PROTOCOL_VERSION, audio_fx_capabilities());
     if (net_master_online()) {
         send_master(buf, len);
         return;
     }
     /* pas de maître : broadcast sur le sous-réseau */
     esp_netif_ip_info_t ip;
-    if (esp_netif_get_ip_info(s_netif, &ip) != ESP_OK || ip.ip.addr == 0)
+    esp_netif_t *nif = s_connected ? s_netif : s_ap_netif;
+    if (!nif || esp_netif_get_ip_info(nif, &ip) != ESP_OK || ip.ip.addr == 0)
         return;
     struct sockaddr_in bc = {.sin_family = AF_INET, .sin_port = htons(MAPA_PORT_MASTER_CTRL)};
     bc.sin_addr.s_addr = ip.ip.addr | ~ip.netmask.addr;
@@ -160,6 +215,13 @@ static void handle(const uint8_t *data, int len, const struct sockaddr_in *src, 
         s_master_seen_us = t4;
         return;
     }
+    if (strcmp(a, MAPA_OSC_FX_SET) == 0) {
+        mapa_fx_config_t config;
+        int32_t revision;
+        if (!mapa_fx_decode(&m, &revision, &config) || !audio_set_fx(&config, revision))
+            ESP_LOGW(TAG, "réglages d'effets invalides ou indisponibles, ignorés");
+        return;
+    }
     if (strcmp(a, MAPA_OSC_PLAY) == 0) {
         const char *file = mapa_osc_get_str(&m, 1, "");
         int64_t t_start = mapa_osc_get_i64(&m, 2, 0);
@@ -174,25 +236,6 @@ static void handle(const uint8_t *data, int len, const struct sockaddr_in *src, 
         int ms = mapa_osc_get_i32(&m, 0, 3000);
         audio_identify(ms);
         ui_identify(ms);
-    } else if (strcmp(a, MAPA_OSC_DIAG) == 0) {
-        const char *cmd = mapa_osc_get_str(&m, 0, "");
-        const int arg = mapa_osc_get_i32(&m, 1, 0);
-        if (strcmp(cmd, "tone") == 0)
-            audio_diag_tone(arg == 0 ? 0 : 1, (float)arg);
-        else if (strcmp(cmd, "lsb") == 0)
-            audio_diag_tone(2, 0.0f);
-        else if (strcmp(cmd, "probe") == 0)
-            audio_diag_probe();
-        else if (strcmp(cmd, "clk") == 0)
-            audio_diag_clock(arg != 0);
-        else if (strcmp(cmd, "reg") == 0) /* arg = (registre << 8) | valeur */
-            codec_write_reg((uint8_t)((arg >> 8) & 0xFF), (uint8_t)(arg & 0xFF));
-        else if (strcmp(cmd, "codec") == 0) {
-            codec_init(s_codec_for_hello);
-            codec_mute(false);
-            node_config_apply_audio_out();
-            ESP_LOGW(TAG, "diagnostic : codec réinitialisé");
-        }
     } else if (strcmp(a, MAPA_OSC_AUDIO_OUT) == 0) {
         node_config_set_audio_out(mapa_osc_get_i32(&m, 0, 1), mapa_osc_get_i32(&m, 1, 0), mapa_osc_get_i32(&m, 2, 0));
     } else if (strcmp(a, MAPA_OSC_CONFIG) == 0) {
@@ -216,7 +259,7 @@ static void net_task(void *arg)
         ESP_LOGE(TAG, "bind UDP %d impossible", MAPA_PORT_NODE_CTRL);
 
     uint8_t buf[1500];
-    int64_t next_hello = 0, next_sync = 0, next_meter = 0, next_stats = 0;
+    int64_t next_hello = 0, next_sync = 0, next_meter = 0, next_stats = 0, next_retry = 0, next_fx = 0;
     for (;;) {
         struct sockaddr_in src;
         socklen_t sl = sizeof src;
@@ -225,8 +268,15 @@ static void net_task(void *arg)
         if (n > 0)
             handle(buf, n, &src, now);
 
-        if (!s_connected)
+        if (!s_connected && !s_ap_active) {
+            if (now - s_last_ip_us > FALLBACK_AP_AFTER_US)
+                start_fallback_ap();
             continue;
+        }
+        if (s_ap_active && now >= next_retry) {
+            next_retry = now + FALLBACK_AP_RETRY_US;
+            if (node_config_wifi_valid(g_cfg.ssid, g_cfg.password)) esp_wifi_connect();
+        }
         if (now >= next_hello) {
             next_hello = now + MAPA_HELLO_PERIOD_MS * 1000;
             send_hello();
@@ -243,6 +293,15 @@ static void net_task(void *arg)
             audio_get_meter(&rms, &peak);
             uint8_t p[32];
             send_master(p, mapa_osc_build(p, sizeof p, MAPA_OSC_METER, "ff", (double)rms, (double)peak));
+        }
+        if (net_master_online() && now >= next_fx) {
+            next_fx = now + 100000;
+            mapa_fx_config_t config;
+            int32_t revision; float gain; uint32_t render_us;
+            audio_get_fx(&config, &revision, &gain, &render_us);
+            uint8_t packet[64];
+            send_master(packet, mapa_osc_build(packet, sizeof packet, MAPA_OSC_FX_STATE, "ifi",
+                        revision, (double)gain, (int32_t)render_us));
         }
         if (now >= next_stats) {
             next_stats = now + 10000000;
