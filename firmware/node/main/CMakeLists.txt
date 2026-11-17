@@ -13,6 +13,7 @@ idf_component_register(
         "node_config.c"
         "sdcard.c"
         "ui.c"
+        "voice.c"
         "wav.c"
     INCLUDE_DIRS "."
     REQUIRES

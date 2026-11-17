@@ -75,4 +75,8 @@ c=dict(enabled=1,hpf_hz=80,lpf_hz=12000,eq=[[120,0,.7071],[1000,-3,1],[6000,0,.7
 with open(sys.argv[2],'wb') as f:f.write(mapa_cli.fx_packet(c,987))
 PY
 "$OUT/fx" "$OUT/fx.bin"
-echo "Tous les tests passent (USB et effets inclus)."
+echo "== voix de lecture (plan 0.3)"
+cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_voice.c" \
+    "$ROOT/firmware/node/main/voice.c" -lm -o "$OUT/voice"
+"$OUT/voice"
+echo "Tous les tests passent (USB, effets et voix inclus)."
