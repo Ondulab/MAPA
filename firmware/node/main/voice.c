@@ -247,6 +247,16 @@ void voice_set_speed(voice_t *v, float speed)
 
 double voice_position(const voice_t *v) { return (double)v->pos + v->frac; }
 
+uint32_t voice_skip(voice_t *v, uint32_t frames)
+{
+    const uint32_t avail = voice_ring_used(v->ring);
+    const uint32_t k = frames < avail ? frames : avail;
+    __sync_synchronize();
+    v->ring->rd += k;
+    v->pos += k;
+    return k;
+}
+
 int voice_render(voice_t *v, float *mix, int n, double sync_ratio)
 {
     if (v->state != VOICE_PLAYING)

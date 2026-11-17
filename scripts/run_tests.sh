@@ -79,4 +79,8 @@ echo "== voix de lecture (plan 0.3)"
 cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_voice.c" \
     "$ROOT/firmware/node/main/voice.c" -lm -o "$OUT/voice"
 "$OUT/voice"
-echo "Tous les tests passent (USB, effets et voix inclus)."
+echo "== moteur multi-voix (plan 0.3)"
+cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_playback.c" \
+    "$ROOT/firmware/node/main/playback.c" "$ROOT/firmware/node/main/voice.c" -lm -o "$OUT/playback"
+"$OUT/playback"
+echo "Tous les tests passent (USB, effets, voix et moteur multi-voix inclus)."

@@ -113,6 +113,9 @@ void voice_set_speed(voice_t *v, float speed);
 int voice_render(voice_t *v, float *mix, int n, double sync_ratio);
 /* Position à plat courante (trames, partie fractionnaire comprise). */
 double voice_position(const voice_t *v);
+/* Saute jusqu'à `frames` trames déjà dans l'anneau (départ en retard).
+ * Retourne le nombre sauté. */
+uint32_t voice_skip(voice_t *v, uint32_t frames);
 
 #ifdef __cplusplus
 }

@@ -11,6 +11,7 @@ idf_component_register(
         "file_integrity.c"
         "net.c"
         "node_config.c"
+        "playback.c"
         "sdcard.c"
         "ui.c"
         "voice.c"
