@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test du simulateur FX v2 de mapa_cli.py : hello à 16 arguments, accusé par /mapa/fx/state,
+"""Test du simulateur FX v2 de mapa_cli.py : hello v2 à 18 arguments, accusé par /mapa/fx/state,
 réduction simulée du limiteur, refus d'une configuration hors bornes ou sans capacité, panne --fx-no-ack.
 Lancé par scripts/run_file_sync_tests.sh (python3 -I, d'où l'ajout explicite du dossier tools)."""
 import pathlib
@@ -68,7 +68,8 @@ def check(condition: bool, label: str):
 def main():
     h = Harness()
     types, args = h.wait("/mapa/hello")
-    check(types == "ssssiiiihisiiiii" and len(args) == 16, "hello à 16 arguments")
+    check(types == "ssssiiiihisiiiiiii" and len(args) == 18, "hello v2 à 18 arguments")
+    check(args[16] == 4 and args[17] > 0, "hello v2 annonce 4 voix et le port HTTP du simulateur")
     check(args[14] == m.FX_PROTO and args[15] == m.FX_CAPS_ALL, "hello annonce fx_proto=2 et toutes les capacités")
     types, args = h.wait("/mapa/fx/state")
     check(types == "ifi" and args[0] == 0 and abs(args[1] - 1.0) < 1e-6, "état initial : révision 0, gain 1")

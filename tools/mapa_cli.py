@@ -31,6 +31,8 @@ import socket
 import struct
 import sys
 import threading
+
+import mapa_sim
 import time
 import urllib.parse
 import urllib.error
@@ -38,7 +40,7 @@ import urllib.request
 
 PORT_NODE = 9000
 PORT_MASTER = 9001
-PROTO = 1
+PROTO = 2             # protocole v2 (mapa_protocol.h : MAPA_PROTOCOL_VERSION)
 FX_PROTO = 2          # protocole FX v2 (mapa_protocol.h : MAPA_FX_PROTOCOL_VERSION)
 FX_CAPS_ALL = 7       # bit 1 filtres/EQ/limiteur, bit 2 écho, bit 4 réverbération
 FX_SET_TYPES = "ii" + "f" * 11 + "iffiffffiffffiii"   # /mapa/fx/set, 29 arguments
@@ -274,11 +276,18 @@ def fx_config_valid(a: list) -> bool:
     return ok and isinstance(modules, int) and 0 <= modules <= 31
 
 
+VOICES_TYPES = "iishiii" + "ih" * mapa_sim.PLAYERS  # /mapa/voices (protocole v2)
+
+
 class FakeNode:
     def __init__(self, index: int, master_host: str, broadcast: bool, fx_caps: int = FX_CAPS_ALL,
                  fx_ack: bool = True, fx_reduction_db: float = 4.0, master_port: int = PORT_MASTER,
-                 drop: float = 0.0, latency_ms: float = 0.0):
+                 drop: float = 0.0, latency_ms: float = 0.0, http: bool = True):
         self.index = index
+        # modèle v2 (transport, lecteurs, partition) et serveur HTTP imitant le firmware 0.3
+        self.model = mapa_sim.BirdModel()
+        self.http_server = mapa_sim.start_http(self.model, self.master_now) if http else None
+        self.http_port = self.http_server.server_address[1] if self.http_server else 0
         # réseau dégradé simulé : chaque paquet reçu est perdu avec la probabilité `drop`,
         # ou traité après un retard tiré entre latency_ms/2 et latency_ms
         self.drop = drop
@@ -305,8 +314,6 @@ class FakeNode:
         self.offset_est = 0  # master - local
         self.rtt = 0
         self.samples: list[tuple[int, int]] = []
-        self.state = 0
-        self.t_start_local = 0
         self.gain = 0.5
         self.file = "%02d_%s.wav" % (index + 1, BIRDS[index % 12].lower().replace(" ", "_"))
         self.ident_until = 0.0
@@ -316,9 +323,24 @@ class FakeNode:
         t = now_us()
         return int(t * (1 + self.drift_ppm * 1e-6)) + self.clock_offset_us
 
+    def master_now(self) -> int:
+        """Temps maître estimé (us), d'après la synchro d'horloge simulée."""
+        return self.local_us() + self.offset_est
+
+    @property
+    def state(self) -> int:
+        """État du hello (0 repos, 1 armé, 2 lecture, 4 pause)."""
+        return self.model.hello_state(self.master_now())
+
     def start(self):
         threading.Thread(target=self._rx, daemon=True).start()
         threading.Thread(target=self._tick, daemon=True).start()
+
+    def stop(self):
+        self.running = False
+        self.sock.close()
+        if self.http_server:
+            self.http_server.shutdown()
 
     def _send_master(self, pkt: bytes):
         if self.master:
@@ -329,14 +351,21 @@ class FakeNode:
         last_sync = 0.0
         last_meter = 0.0
         last_fx = 0.0
+        last_voices = 0.0
+        prev_state = 0
         while self.running:
             t = time.monotonic()
+            self.model.tick(self.master_now())
+            state = self.state
+            if state != prev_state:
+                print(f"[sim {self.index}] état {['repos', 'armé', 'lecture', 'erreur', 'pause'][state]}")
+                prev_state = state
             if t - last_hello >= 1.0:
                 last_hello = t
-                pkt = osc_build("/mapa/hello", "ssssiiiihisiiiii", self.mac, "sim-0.2.5", self.name,
-                                self.color, -50 - self.index, 4000, 28000, self.state,
+                pkt = osc_build("/mapa/hello", "ssssiiiihisiiiiiii", self.mac, "sim-0.3.0", self.name,
+                                self.color, -50 - self.index, 4000, 28000, state,
                                 self.offset_est, self.rtt, self.file, 1, 4096, PROTO,
-                                FX_PROTO, self.fx_caps)
+                                FX_PROTO, self.fx_caps, mapa_sim.VOICES, self.http_port)
                 dst = ("255.255.255.255", self.master_port) if self.broadcast and not self.master else (
                     self.master or self.hello_dst)
                 try:
@@ -346,13 +375,13 @@ class FakeNode:
             if self.master and t - last_sync >= 0.25:
                 last_sync = t
                 self._send_master(osc_build("/mapa/sync/ping", "h", self.local_us()))
-            if self.state == 1 and self.local_us() >= self.t_start_local:
-                self.state = 2
-                print(f"[sim {self.index}] ▶ démarrage (écart {(self.local_us()-self.t_start_local)/1000:.2f} ms)")
+            if self.master and t - last_voices >= 0.1:
+                last_voices = t
+                self._send_master(osc_build("/mapa/voices", VOICES_TYPES, *self.model.voices_args(self.master_now())))
             if self.master and t - last_meter >= 0.05:
                 last_meter = t
                 lvl = 0.0
-                if self.state == 2:
+                if state == 2:
                     lvl = self.gain * (0.35 + 0.3 * abs(math.sin(t * (1.3 + self.index * 0.37))))
                 if t < self.ident_until:
                     lvl = max(lvl, 0.5)
@@ -433,15 +462,22 @@ class FakeNode:
             self.samples = (self.samples + [(rtt, off)])[-16:]
             best = min(self.samples)
             self.rtt, self.offset_est = best
-        elif address == "/mapa/play":
-            t_master = args[2]
-            self.t_start_local = t_master - self.offset_est
+        elif address == "/mapa/play":  # v1 : partition à un clip
             if args[1]:
                 self.file = args[1]
-            self.state = 1
+            self.model.apply_transport(0, mapa_sim.PLAY, args[2], args[3] * 1_000_000 // mapa_sim.RATE, 0,
+                                       self.master_now(), force=True)
         elif address == "/mapa/stop":
-            self.state = 0
+            self.model.apply_transport(0, mapa_sim.STOP, args[0], 0, args[1], self.master_now(), force=True)
             print(f"[sim {self.index}] ■ stop")
+        elif address == "/mapa/transport" and len(args) >= 5:
+            if self.model.apply_transport(args[0], args[1], args[2], args[3], args[4], self.master_now()):
+                print(f"[sim {self.index}] transport {['STOP', 'PLAY', 'PAUSE'][args[1]]} rév. {args[0]}")
+        elif address == "/mapa/voice/trig" and len(args) >= 5:
+            if self.model.trig(args[0], args[1], args[2], args[3], self.master_now()):
+                print(f"[sim {self.index}] lecteur {args[1]} action {args[2]}")
+        elif address == "/mapa/voice/set" and len(args) >= 4:
+            self.model.set_player(args[0], args[1], args[2])
         elif address == "/mapa/gain":
             self.gain = args[1]
         elif address == "/mapa/identify":
@@ -561,6 +597,50 @@ def fx_packet(config, revision):
     return osc_build('/mapa/fx/set', 'ii' + 'f'*11 + 'iffiffffiffffiii', *values)
 
 
+def next_rev(last: int = 0) -> int:
+    """Révision de transport / déclenchement (protocole v2) : max(dernière + 1, secondes Unix),
+    pour rester croissante après un redémarrage du maître ou un passage par ce CLI."""
+    return max(last + 1, int(time.time()))
+
+
+def _send_node(node: str, pkt: bytes, repeat: int = 1):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for _ in range(repeat):
+        s.sendto(pkt, (node, PORT_NODE))
+        time.sleep(0.03)
+    s.close()
+
+
+def cmd_transport(ns):
+    """Transport v2 : départ dans --delay ms à --pos s ; pause (gel au point courant) ; arrêt."""
+    state = {"play": 1, "pause": 2, "stop": 0}[ns.state]
+    t = now_us() + ns.delay * 1000 if ns.state == "play" else 0
+    pos = int(ns.pos * 1_000_000) if ns.pos is not None else (0 if ns.state != "pause" else -1)
+    _send_node(ns.node, osc_build("/mapa/transport", "iihhi", next_rev(), state, t, pos, ns.fade), repeat=3)
+    print(f"transport {ns.state} envoyé à {ns.node} (horloge locale du Mac : la synchro exacte passe par l'app)")
+
+
+def cmd_trig(ns):
+    actions = ["press", "release", "stop", "pause", "resume", "rewind"]
+    _send_node(ns.node, osc_build("/mapa/voice/trig", "iiihf", next_rev(), ns.player, actions.index(ns.action), 0,
+                                  ns.vel), repeat=3)
+    print(f"lecteur {ns.player} : {ns.action}")
+
+
+def cmd_push(ns):
+    """Envoie une partition ou des lecteurs (JSON) avec son empreinte ; affiche la réponse de l'oiseau."""
+    with open(ns.file, "rb") as f:
+        body = f.read()
+    req = urllib.request.Request(f"http://{ns.node}/{ns.kind}", data=body, method="PUT",
+                                 headers={"X-MAPA-SHA256": hashlib.sha256(body).hexdigest(),
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            print(r.read().decode())
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"refusé ({e.code}) : {e.read().decode(errors='replace')}")
+
+
 def cmd_fx(ns):
     """Read current effects; optional JSON file applies a complete configuration."""
     url = f'http://{ns.node}/fx'
@@ -639,6 +719,27 @@ def main():
     sp = sub.add_parser("files", help="liste les fichiers d'un nœud")
     sp.add_argument("node", help="IP du nœud")
     sp.set_defaults(func=cmd_files)
+
+    sp = sub.add_parser("transport", help="v2 : lecture / pause / arrêt de la pièce sur un oiseau (0.3+)")
+    sp.add_argument("node", help="IP du nœud")
+    sp.add_argument("state", choices=["play", "pause", "stop"])
+    sp.add_argument("--pos", type=float, help="position de la pièce en secondes (play, ou déplacement en pause)")
+    sp.add_argument("--delay", type=int, default=300, help="départ dans MS millisecondes (défaut 300)")
+    sp.add_argument("--fade", type=int, default=0, help="fondu en ms (pause, stop)")
+    sp.set_defaults(func=cmd_transport)
+
+    sp = sub.add_parser("trig", help="v2 : déclenche un lecteur (pad) d'un oiseau")
+    sp.add_argument("node", help="IP du nœud")
+    sp.add_argument("player", type=int, help="lecteur 0 à 7")
+    sp.add_argument("action", choices=["press", "release", "stop", "pause", "resume", "rewind"])
+    sp.add_argument("--vel", type=float, default=1.0, help="vélocité (gain multiplicateur)")
+    sp.set_defaults(func=cmd_trig)
+
+    sp = sub.add_parser("push", help="v2 : envoie une partition (score) ou des lecteurs (players) en JSON")
+    sp.add_argument("node", help="IP du nœud (IP:port pour le simulateur)")
+    sp.add_argument("kind", choices=["score", "players"])
+    sp.add_argument("file", help="fichier JSON mapa-score ou mapa-players (docs/SPEC_0.3.md)")
+    sp.set_defaults(func=cmd_push)
 
     sp = sub.add_parser("fx", help="lit les effets (0.2.5+) ; --config applique un JSON complet, app maître fermée")
     sp.add_argument("node", help="IP du nœud")

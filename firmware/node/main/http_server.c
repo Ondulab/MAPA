@@ -142,8 +142,9 @@ static esp_err_t files_get(httpd_req_t *req)
 static bool file_io_allowed(void *unused)
 {
     (void)unused;
+    /* R5 : transferts seulement au repos (une voix en pause garde son fichier ouvert) */
     mapa_state_t state = audio_state();
-    return state != MAPA_STATE_PLAYING && state != MAPA_STATE_ARMED;
+    return state != MAPA_STATE_PLAYING && state != MAPA_STATE_ARMED && state != MAPA_STATE_PAUSED;
 }
 
 static bool hash_continue(void *unused)
