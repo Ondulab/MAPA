@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "ui/PlayersView.h"
 #include "ui/ReadinessPanel.h"
+#include "ui/MontageView.h"
 #include "core/Text.h"
 #include "nodes/FxParameters.h"
 #include "MapaVersion.h"
@@ -23,11 +24,19 @@ MainComponent::MainComponent()
     juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
 
     currentSession = juce::File(sessionPrefs().getValue("currentSession",ProjectStore::defaultFile().getFullPathName()));
-    if (!ProjectStore::load(currentSession,nodes,midi,room,files,cues)) {
+    if (!ProjectStore::load(currentSession,nodes,midi,room,files,cues,&montage)) {
         currentSession=ProjectStore::defaultFile();
-        ProjectStore::load(currentSession,nodes,midi,room,files,cues);
+        ProjectStore::load(currentSession,nodes,midi,room,files,cues,&montage);
     }
     nodes.start (MAPA_PORT_MASTER_CTRL);
+    montage.roleName = [this] (const juce::String& role) {
+        for (const auto& n : nodes.snapshot()) if (n.mac == role) return n.displayName();
+        return role;
+    };
+    docs.scoreFor = [this] (const juce::String& mac) { return montage.compiledFor (mac).json; };
+    files.montageFiles = [this] (const juce::String& mac) { return montage.filesFor (mac); };
+    files.scoreJson = [this] (const juce::String& mac) { return montage.compiledFor (mac).json; };
+    montage.addChangeListener (this);
 
     ctx.onEffectsRequest = [this] (const juce::String& mac) {
         ctx.selectedMac = mac;
@@ -55,6 +64,7 @@ MainComponent::MainComponent()
         if (! nodes.assignCard (role, card)) return;
         cues.rekey (role, card);
         midi.rekey (role, card);
+        montage.rekey (role, card);
         if (ctx.selectedMac == role) ctx.selectedMac = card;
         preview.forget (role);
         saveSession();
@@ -63,6 +73,7 @@ MainComponent::MainComponent()
     mixer = new MixerView (ctx);
     tabs.addTab ("Mixer", kBg, mixer, true);
     tabs.addTab ("Lecteurs", kBg, new PlayersView (ctx), true);
+    tabs.addTab ("Montage", kBg, new MontageView (ctx, montage), true);
     tabs.addTab ("Cues", kBg, new CuesView (ctx), true);
     tabs.addTab ("Oiseaux", kBg, nodesView, true);
     tabs.setTabBarDepth (kTabH);
@@ -125,7 +136,7 @@ void MainComponent::restoreEffectsPanelState()
 bool MainComponent::saveSession()
 {
     storeEffectsPanelState();
-    if (!ProjectStore::save(currentSession,nodes,midi,room,files,cues)) {
+    if (!ProjectStore::save(currentSession,nodes,midi,room,files,cues,&montage)) {
         nodes.log("Erreur : impossible d’enregistrer la session"_u8); nodes.detail("Session : "_u8+currentSession.getFullPathName());
         nodes.markDirty(); saveFailed = true; return false;
     }
@@ -232,6 +243,13 @@ void MainComponent::timerCallback()
     if (! nodes.isListening()) header.setBanner ("Port réseau "_u8 + juce::String (MAPA_PORT_MASTER_CTRL) + " indisponible : les oiseaux ne peuvent pas être joints"_u8, kRed);
     else if (saveFailed) header.setBanner ("Session non enregistrée : vérifiez le dossier de la session"_u8, kAmber);
     else header.setBanner ({}, kRed);
+
+    followPreview();
+
+    // boucle de répétition (E11) : en lecture, la fin de la boucle relance son début
+    if (ctx.loop.on && ctx.loop.endUs > ctx.loop.startUs + 100000 && nodes.isPlaying()
+        && nodes.piecePositionUs() >= ctx.loop.endUs)
+        nodes.transportSeek (ctx.loop.startUs, nodes.suggestedStartDelayMs());
 
     // sauvegarde automatique toutes les 5 s si quelque chose a changé
     if (++autosaveTicks >= 50)
@@ -369,9 +387,9 @@ void MainComponent::chooseSession(bool saveAs,bool createNew)
             if(file==safe->currentSession){safe->showInfo("Nouvelle session","Choisir un autre fichier pour conserver la session actuelle.");return;}
             juce::TemporaryFile tmp(file);
             ok=tmp.getFile().replaceWithText(R"({"format":"mapa-session","version":1,"nodes":[],"midi":[],"library":[],"cues":[],"masterDb":0,"roomW":20,"roomH":14})")&&tmp.overwriteTargetFileWithTemporary();
-            if(ok)ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues);
-        } else if(saveAs)ok=ProjectStore::save(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues);
-        else ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues);
+            if(ok)ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage);
+        } else if(saveAs)ok=ProjectStore::save(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage);
+        else ok=ProjectStore::load(file,safe->nodes,safe->midi,safe->room,safe->files,safe->cues,&safe->montage);
         if(!ok){safe->showInfo("Session","Impossible de lire ou d’écrire cette session. La session actuelle reste ouverte."_u8);return;}
         safe->currentSession=file;sessionPrefs().setValue("currentSession",file.getFullPathName());safe->header.setSessionName(file.getFileNameWithoutExtension());
         if(!saveAs||createNew){safe->ctx.selectedMac={};safe->restoreEffectsPanelState();}
@@ -514,4 +532,36 @@ void MainComponent::requestQuit (std::function<void()> quit)
     if (! nodes.isPlaying()) { if (quit) quit(); return; }
     MapaDialog::confirm (this, "Quitter MAPA Master ?", "Une lecture est en cours : quitter arrête la diffusion sur tous les oiseaux."_u8, "Quitter",
                          [quit] (bool ok) { if (ok && quit) quit(); });
+}
+
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    previewScoresDirty = true; // montage modifié : partitions de la pré-écoute à refaire
+}
+
+void MainComponent::followPreview()
+{
+    // Pré-écoute du montage : partitions et lecteurs de chaque oiseau, transport recopié depuis celui des oiseaux.
+    if (ctx.previewMode == 0)
+    {
+        if (previewModeSeen != 0) preview.transport (MAPA_TRANSPORT_STOP, 0, 50);
+        previewModeSeen = 0;
+        return;
+    }
+    if (previewModeSeen == 0) { previewScoresDirty = true; previewRev = -1; }
+    previewModeSeen = ctx.previewMode;
+    preview.setSolo (ctx.previewMode == 2 ? ctx.selectedMac : juce::String());
+    if (previewScoresDirty)
+    {
+        previewScoresDirty = false;
+        for (const auto& [role, c] : montage.compiled())
+            preview.setScore (role, c.clips, c.holds, juce::jmin (c.peak, Montage::kVoices));
+        for (const auto& n : nodes.snapshot())
+            preview.setPlayers (n.mac, n.players);
+    }
+    const auto t = nodes.transport();
+    if (t.rev == previewRev) return;
+    previewRev = t.rev;
+    const auto st = (int) t.state;
+    preview.transport (st, st == MAPA_TRANSPORT_PLAY ? nodes.piecePositionUs() : t.posUs, juce::jmax (10, t.fadeMs));
 }

@@ -32,6 +32,11 @@ struct AppContext
     juce::String selectedMac;
     /** Mode Spectacle (plan 0.3, E17) : édition des lecteurs et du montage verrouillée ; transport, pads et cues actifs. */
     bool showMode = false;
+    /** Boucle de répétition du montage (plan 0.3, E11) : en lecture, arrivée à endUs = retour à startUs. */
+    struct RehearsalLoop { bool on = false; juce::int64 startUs = 0, endUs = 0; };
+    RehearsalLoop loop;
+    /** Pré-écoute du montage au casque : 0 coupée, 1 tous les oiseaux, 2 oiseau sélectionné. */
+    int previewMode = 0;
     /** Affectation guidée en cours : consigne de l'étape (« 3/10 · tournez le contrôle pour… »), vide sinon. */
     juce::String guidedLearnText;
     /** « Effets… » d'un oiseau : le sélectionne, affiche le mixer et déplie le panneau Effets. */

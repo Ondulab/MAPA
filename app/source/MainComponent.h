@@ -14,10 +14,11 @@
 #include "ui/MixerView.h"
 #include "ui/NodesView.h"
 #include "ui/PlanView.h"
+#include "montage/Montage.h"
 #include "ui/MasterStrip.h"
 #include "midi/MidiScope.h"
 
-class MainComponent : public juce::Component, private juce::Timer
+class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener
 {
 public:
     MainComponent();
@@ -33,6 +34,7 @@ public:
 
 private:
     void timerCallback() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void requestRename (const juce::String& mac);
     void handleMidi (const MidiLearn::Target& t, float norm);
     void selectRelative (int delta);
@@ -56,6 +58,7 @@ private:
     RoomSettings room;
     FileSyncService files { nodes };
     CueList cues { nodes };
+    Montage montage;          // avant DocSync : son fil demande les partitions au montage
     DocSync docs { nodes };
     PreviewEngine preview { files };
     AppContext ctx { nodes, midi, room, files, cues, docs, preview };
@@ -68,6 +71,10 @@ private:
     juce::TooltipWindow tooltips { nullptr, 600 }; // au niveau du bureau : visible aussi au-dessus des boîtes de dialogue
 
     int autosaveTicks = 0;
+    int32_t previewRev = -1;      // dernier état de transport recopié vers la pré-écoute
+    int previewModeSeen = 0;
+    bool previewScoresDirty = true;
+    void followPreview();
     MidiScope::SoftTakeover takeover;
     MixerView* mixer = nullptr; // possédé par les onglets ; le panneau Effets vit sous les tranches
     void storeEffectsPanelState();

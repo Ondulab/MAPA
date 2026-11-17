@@ -13,6 +13,7 @@
 #include "cues/CueList.h"
 #include "files/AudioConvert.h"
 #include "audio/PreviewEngine.h"
+#include "montage/Montage.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
 #include <iostream>
@@ -272,6 +273,51 @@ static void testRoles()
     std::cout<<"Roles: planned bird associated with a card, card replaced, cues and MIDI follow"<<std::endl;
 }
 
+// Montage : compilation par oiseau, pic de voix avec la préparation, découpe, annulation, session.
+static void testMontage()
+{
+    Montage m;
+    auto clip=[](uint32_t id,const char* f,juce::int64 startUs,double seconds){MontageClip c;c.id=id;c.file=f;c.startUs=startUs;c.len=(juce::int64)(seconds*48000);return c;};
+    m.edit("pose",[&](Montage::State& s){
+        MontageTrack t;t.role="aa";t.name="Nappes";
+        t.clips.push_back(clip(1,"nappe_a.wav",0,10.0));
+        t.clips.push_back(clip(2,"nappe_b.wav",9000000,10.0)); // fondu enchaîné d'1 s sur la même piste
+        s.tracks.push_back(t);
+        MontageTrack u;u.role="bb";u.name="Chants";u.clips.push_back(clip(3,"merle.wav",2000000,1.0));s.tracks.push_back(u);
+        s.holds.push_back({5000000,"attente"});s.nextId=4;});
+    auto a=m.compiledFor("aa");
+    require(a.peak==2&&a.overflowAtUs<0,"crossfade on one track needs two voices");
+    require(a.files.size()==2&&a.files.contains("nappe_b.wav")&&m.filesFor("bb")[0]=="merle.wav","required files per bird");
+    const auto doc=juce::JSON::parse(a.json);
+    require(doc.getProperty("format","").toString()=="mapa-score"&&(int)doc.getProperty("voices_reserved",0)==2
+            &&doc.getProperty("clips",{}).size()==2&&doc.getProperty("holds",{}).size()==1,"bird score JSON");
+    require(m.compiledFor("cc").json.isEmpty(),"no clip, no score");
+    // deux clips enchaînés bord à bord : la préparation du second chevauche le premier
+    m.edit("enchaîne"_u8,[&](Montage::State& s){s.tracks[1].clips.push_back(clip(4,"merle2.wav",3000000,1.0));s.nextId=5;});
+    require(m.compiledFor("bb").peak==2,"back-to-back clips overlap during preparation");
+    // cinq sons ensemble (budget : 4 voix) : refus daté
+    require(!m.edit("trop",[&](Montage::State& s){for(uint32_t k=0;k<5;++k)s.tracks[1].clips.push_back(clip(10+k,"x.wav",20000000,2.0));s.nextId=20;}),
+            "edit over budget refused");
+    require(m.lastRefusal().contains("0:20")&&m.compiledFor("bb").overflowAtUs<0,"refusal dated, montage unchanged");
+    {Montage::State s=m.state();for(uint32_t k=0;k<5;++k)s.tracks[1].clips.push_back(clip(10+k,"x.wav",20000000,2.0));
+     require(Montage::compileRole(s,"bb").overflowAtUs==20000000,"over budget at 20 s");}
+    m.undo().undo();
+    require(m.compiledFor("bb").peak==1,"undo the back-to-back clip");
+    m.undo().redo();m.undo().undo();
+    // découpe
+    m.edit("coupe",[&](Montage::State& s){require(Montage::split(s,1,4000000)!=0,"split inside the clip");});
+    const auto st=m.state();
+    const MontageClip* first=nullptr;const MontageClip* second=nullptr;
+    for(auto& c:st.tracks[0].clips){if(c.id==1)first=&c;if(c.startUs==4000000)second=&c;}
+    require(first&&second&&first->len==4*48000&&second->in==4*48000&&second->len==6*48000,"split keeps the content continuous");
+    // session et changement de clé
+    Montage copy;copy.fromVar(juce::JSON::parse(juce::JSON::toString(m.toVar())));
+    require(copy.state().tracks.size()==2&&copy.compiledFor("aa").json==m.compiledFor("aa").json,"montage survives the session");
+    copy.rekey("aa","70:4b:ca:00:00:01");
+    require(copy.compiledFor("70:4b:ca:00:00:01").peak==2&&copy.compiledFor("aa").json.isEmpty(),"montage follows the card");
+    std::cout<<"Montage: per-bird scores, voice peak with preparation, overflow dated, split, undo, session, rekey"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -280,6 +326,7 @@ int main(int argc,char** argv)
     testConversion();
     testPreview();
     testRoles();
+    testMontage();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

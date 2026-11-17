@@ -7,6 +7,7 @@ class NodeManager;
 class MidiLearn;
 class FileSyncService;
 class CueList;
+class Montage;
 
 /**
  * Session MAPA en JSON : nœuds connus (nom, couleur, position, gain, fichier),
@@ -28,7 +29,7 @@ namespace ProjectStore
 {
 juce::File defaultFile();
 bool save (const juce::File& f, NodeManager& nodes, const MidiLearn& midi, const RoomSettings& room,
-          const FileSyncService& files, const CueList& cues);
+          const FileSyncService& files, const CueList& cues, const Montage* montage = nullptr);
 bool load (const juce::File& f, NodeManager& nodes, MidiLearn& midi, RoomSettings& room, FileSyncService& files,
-           CueList& cues);
+           CueList& cues, Montage* montage = nullptr);
 } // namespace ProjectStore

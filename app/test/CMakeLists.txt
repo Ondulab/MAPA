@@ -17,7 +17,7 @@ juce_generate_juce_header(MapaInteractionProbe)
 target_sources(MapaInteractionProbe PRIVATE interactions.cpp
     ../source/midi/MidiLearn.cpp ../source/nodes/NodeManager.cpp ../source/nodes/DocSync.cpp ../source/project/ProjectStore.cpp
     ../source/cues/CueList.cpp ../source/files/FileSyncService.cpp ../source/files/AudioConvert.cpp ../source/files/FileSyncJob.cpp
-    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c
+    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c
     ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
 target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol ../../firmware/node/main)
 target_compile_definitions(MapaInteractionProbe PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)

@@ -76,6 +76,8 @@ target_sources(MapaMaster PRIVATE
     source/files/AudioConvert.cpp
     source/ui/PlayersView.cpp
     source/audio/PreviewEngine.cpp
+    source/montage/Montage.cpp
+    source/ui/MontageView.cpp
     ${MAPA_ENGINE_DIR}/voice.c
     ${MAPA_ENGINE_DIR}/playback.c
     source/ui/CuesView.cpp
