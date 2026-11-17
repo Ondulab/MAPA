@@ -7,6 +7,7 @@
 #include "midi/MidiLearn.h"
 #include "nodes/NodeManager.h"
 #include "nodes/DocSync.h"
+#include "audio/PreviewEngine.h"
 #include "project/ProjectStore.h"
 #include "mapa_fx.h"
 #include <map>
@@ -18,8 +19,8 @@ juce::PropertiesFile& sessionPrefs();
 /** Ce que partagent les vues : modèles + sélection courante (thread message). */
 struct AppContext
 {
-    AppContext (NodeManager& n, MidiLearn& m, RoomSettings& r, FileSyncService& f, CueList& c, DocSync& d)
-        : nodes (n), midi (m), room (r), files (f), cues (c), docs (d) {}
+    AppContext (NodeManager& n, MidiLearn& m, RoomSettings& r, FileSyncService& f, CueList& c, DocSync& d, PreviewEngine& p)
+        : nodes (n), midi (m), room (r), files (f), cues (c), docs (d), preview (p) {}
 
     NodeManager& nodes;
     MidiLearn& midi;
@@ -27,6 +28,7 @@ struct AppContext
     FileSyncService& files;
     CueList& cues;
     DocSync& docs;
+    PreviewEngine& preview;   // pré-écoute au casque (moteur de l'oiseau sur le Mac)
     juce::String selectedMac;
     /** Affectation guidée en cours : consigne de l'étape (« 3/10 · tournez le contrôle pour… »), vide sinon. */
     juce::String guidedLearnText;

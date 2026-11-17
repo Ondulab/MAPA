@@ -57,6 +57,8 @@ juce_add_gui_app(MapaMaster
 juce_generate_juce_header(MapaMaster)
 
 set(MAPA_PROTOCOL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../protocol")
+# moteur de lecture de l'oiseau (C portable), compilé aussi dans l'app pour la pré-écoute
+set(MAPA_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../firmware/node/main")
 
 target_sources(MapaMaster PRIVATE
     source/Main.cpp
@@ -73,6 +75,9 @@ target_sources(MapaMaster PRIVATE
     source/files/FileSyncJob.cpp
     source/files/AudioConvert.cpp
     source/ui/PlayersView.cpp
+    source/audio/PreviewEngine.cpp
+    ${MAPA_ENGINE_DIR}/voice.c
+    ${MAPA_ENGINE_DIR}/playback.c
     source/ui/CuesView.cpp
     source/cues/CueList.cpp
     source/ui/HeaderBar.cpp
@@ -111,6 +116,7 @@ target_include_directories(MapaMaster PRIVATE
     ${MAPA_VERSION_HEADER_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/source
     ${MAPA_PROTOCOL_DIR}
+    ${MAPA_ENGINE_DIR}
 )
 
 target_compile_definitions(MapaMaster PRIVATE

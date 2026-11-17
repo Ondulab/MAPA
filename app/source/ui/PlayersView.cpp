@@ -280,6 +280,17 @@ public:
         for (auto* s : { &fadeIn, &fadeOut })
             s->setSkewFactorFromMidPoint (1000.0);
 
+        headphones.setButtonText ("Pré-écoute au casque"_u8);
+        headphones.setTooltip ("Les boutons ci-dessous jouent ce lecteur sur le Mac (même moteur que l'oiseau), pas sur l'oiseau"_u8);
+        headphones.onClick = [this] {
+            if (headphones.getToggleState())
+                if (const auto err = ctx.preview.open(); err.isNotEmpty())
+                {
+                    ctx.nodes.log ("Pré-écoute : sortie audio indisponible ("_u8 + err + ")");
+                    headphones.setToggleState (false, juce::dontSendNotification);
+                }
+        };
+        addChildComponent (headphones);
         const char* glyphs[] = { "▶", "❚❚", "⏮", "■" };
         const char* tips[] = { "Lancer (comme un appui sur le pad)", "Pause / reprise", "Retour au début", "Arrêter" };
         for (int k = 0; k < 4; ++k)
@@ -450,6 +461,7 @@ public:
             r.removeFromTop (4);
         }
         r.removeFromTop (kGap);
+        headphones.setBounds (r.removeFromTop (kControlH));
         auto tr = r.removeFromTop (kControlH);
         const int tw = tr.getWidth() / 4;
         for (int k = 0; k < 4; ++k)
@@ -502,7 +514,7 @@ private:
 
     std::vector<juce::Component*> allControls()
     {
-        std::vector<juce::Component*> v { &fileBox, &syncedButton, &loopButton, &groupBox, &gain, &speed, &fadeIn, &fadeOut, &xfade };
+        std::vector<juce::Component*> v { &fileBox, &syncedButton, &loopButton, &groupBox, &gain, &speed, &fadeIn, &fadeOut, &xfade, &headphones };
         for (auto& b : modeButtons) v.push_back (&b);
         for (auto& b : transport) v.push_back (&b);
         return v;
@@ -558,6 +570,17 @@ private:
     {
         const auto n = node();
         if (! n.has_value()) return;
+        if (headphones.getToggleState())
+        {
+            // pré-écoute : mêmes lecteurs que l'oiseau, joués sur le Mac
+            ctx.preview.setSolo (mac);
+            ctx.preview.setPlayers (mac, n->players);
+            const int action = k == 0 ? MAPA_ACT_PRESS : k == 1 ? (previewPaused ? MAPA_ACT_RESUME : MAPA_ACT_PAUSE)
+                             : k == 2 ? MAPA_ACT_REWIND : MAPA_ACT_STOP;
+            previewPaused = k == 1 ? ! previewPaused : false;
+            juce::Timer::callAfterDelay (30, [this, action, m = mac, s = slot] { ctx.preview.trigger (m, s, action); });
+            return;
+        }
         const int st = n->playerState[(size_t) slot];
         switch (k)
         {
@@ -598,7 +621,8 @@ private:
     int dragHandle = -1;
     juce::ComboBox fileBox, groupBox;
     juce::TextButton modeButtons[4];
-    juce::ToggleButton syncedButton, loopButton;
+    juce::ToggleButton syncedButton, loopButton, headphones;
+    bool previewPaused = false;
     juce::Slider gain, speed, fadeIn, fadeOut, xfade;
     juce::TextButton transport[4];
     juce::Rectangle<int> titleArea, waveArea, hintArea, pitchArea;

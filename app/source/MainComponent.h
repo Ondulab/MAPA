@@ -57,7 +57,8 @@ private:
     FileSyncService files { nodes };
     CueList cues { nodes };
     DocSync docs { nodes };
-    AppContext ctx { nodes, midi, room, files, cues, docs };
+    PreviewEngine preview { files };
+    AppContext ctx { nodes, midi, room, files, cues, docs, preview };
 
     HeaderBar header { ctx };
     MasterStrip master { ctx };

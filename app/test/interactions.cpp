@@ -12,6 +12,7 @@
 #include "files/FileSyncService.h"
 #include "cues/CueList.h"
 #include "files/AudioConvert.h"
+#include "audio/PreviewEngine.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
 #include <iostream>
@@ -170,12 +171,54 @@ static void testConversion()
     std::cout<<"Import: AIFF 44.1 kHz converted to WAV 48 kHz 24 bits, duration and pitch preserved"<<std::endl;
 }
 
+// Pré-écoute : le moteur de l'oiseau tourne dans l'app sur la bibliothèque (pad et partition).
+static void testPreview()
+{
+    const auto dir=juce::File::createTempFile("mapa-preview");dir.createDirectory();
+    const auto wavFile=dir.getChildFile("const.wav");
+    {
+        std::unique_ptr<juce::OutputStream> os=std::make_unique<juce::FileOutputStream>(wavFile);
+        juce::WavAudioFormat wavFmt;
+        auto w=wavFmt.createWriterFor(os,juce::AudioFormatWriterOptions{}.withSampleRate(48000).withNumChannels(1).withBitsPerSample(16));
+        juce::AudioBuffer<float> b(1,48000);for(int i=0;i<48000;++i)b.setSample(0,i,0.25f);
+        w->writeFromAudioSampleBuffer(b,0,48000);
+    }
+    NodeManager nm;FileSyncService files(nm);
+    require(files.addFiles(juce::Array<juce::File>{wavFile}).isEmpty(),"preview library");
+    PreviewEngine pe(files);
+    PlayerBank bank;bank[0].file="const.wav";bank[0].gainDb=-6.0206f;
+    pe.setPlayers("bird",bank);
+    std::vector<float> out(2*4800);
+    pe.renderForTest(out.data(),240); // applique les lecteurs
+    pe.trigger("bird",0,MAPA_ACT_PRESS);
+    pe.renderForTest(out.data(),240); // le déclenchement demande le fichier
+    pe.fillForTest();
+    pe.renderForTest(out.data(),4800);
+    require(std::abs(out[2*1000]-0.125f)<2e-3f&&std::abs(out[2*1000+1]-0.125f)<2e-3f,"pad heard at its gain (mono on both channels)");
+    // partition : un clip à 0,1 s, lecture depuis le début
+    pe.trigger("bird",0,MAPA_ACT_STOP);pe.renderForTest(out.data(),2400);
+    pb_clip_t clip{};clip.id=1;std::snprintf(clip.file,PB_NAME,"const.wav");clip.at_us=100000;clip.len=9600;clip.speed=1;clip.gain=1;
+    pe.setScore("bird",{clip},{},1);
+    pe.renderForTest(out.data(),240);
+    pe.transport(MAPA_TRANSPORT_PLAY,0);
+    pe.renderForTest(out.data(),240);
+    pe.fillForTest();
+    std::vector<float> piece(2*9600);
+    pe.renderForTest(piece.data(),9600);
+    int first=-1;for(int i=0;i<9600;++i)if(piece[(size_t)(2*i)]!=0.0f){first=i;break;}
+    require(first>=4300&&first<=4900,"score clip starts at 0.1 s in the preview");
+    require(std::abs(piece[2*8000]-0.25f)<2e-3f,"score clip at full gain");
+    dir.deleteRecursively();
+    std::cout<<"Preview: bird engine on the Mac, pad and score clip rendered from the library"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     if(argc>1&&juce::String(argv[1])=="--transport-v2")return transportV2Probe();
     testStopReconciliation();
     testConversion();
+    testPreview();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};
