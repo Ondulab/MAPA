@@ -1,5 +1,6 @@
 #include "ui/HeaderBar.h"
 #include "MapaVersion.h"
+#include "core/MasterClock.h"
 using namespace MapaTheme;
 
 namespace
@@ -12,17 +13,23 @@ int buttonWidth (const juce::Button& b, int minimum) { return juce::jmax (minimu
 HeaderBar::HeaderBar (AppContext& c) : ctx (c)
 {
     playButton.setColour (juce::TextButton::buttonColourId, kGreen.withAlpha (.18f));
+    rewindButton.bind (ctx.midi, { MidiLearn::Target::Rewind, {} });
     playButton.bind (ctx.midi, { MidiLearn::Target::Play, {} });
+    pauseButton.bind (ctx.midi, { MidiLearn::Target::Pause, {} });
     stopButton.bind (ctx.midi, { MidiLearn::Target::Stop, {} });
+    rewindButton.onClick = [this] { if (onRewind) onRewind(); };
     playButton.onClick = [this] { if (onPlay) onPlay(); };
+    pauseButton.onClick = [this] { if (onPause) onPause(); };
     stopButton.onClick = [this] { if (onStop) onStop(); };
-    playButton.setTooltip ("PLAY · Espace"_u8);
-    stopButton.setTooltip ("STOP · Échap"_u8);
+    rewindButton.setTooltip ("Retour au début · Origine"_u8);
+    playButton.setTooltip ("Lecture, ou GO après un point d'arrêt · Espace"_u8);
+    pauseButton.setTooltip ("Pause, position gardée · Espace ; pause d'urgence · Échap"_u8);
+    stopButton.setTooltip ("Arrêt et retour au début · ⇧Échap"_u8);
     sessionButton.onClick = [this] { if (onSessionMenu) onSessionMenu (sessionButton); };
     midiButton.onClick = [this] { if (onMidiMenu) onMidiMenu (midiButton); };
     helpButton.onClick = [this] { if (onHelpMenu) onHelpMenu (helpButton); };
     aboutButton.onClick = [this] { if (onAboutMenu) onAboutMenu (aboutButton); };
-    for (auto* b : std::initializer_list<juce::Button*> { &playButton, &stopButton, &sessionButton, &midiButton, &helpButton, &aboutButton })
+    for (auto* b : std::initializer_list<juce::Button*> { &rewindButton, &playButton, &pauseButton, &stopButton, &sessionButton, &midiButton, &helpButton, &aboutButton })
         addAndMakeVisible (b);
     setSessionName ({});
     startTimerHz (10);
@@ -53,7 +60,7 @@ void HeaderBar::setBanner (const juce::String& text, juce::Colour colour)
 void HeaderBar::flashStop()
 {
     stopFlashUntilMs = juce::Time::getMillisecondCounterHiRes() + 300;
-    stopButton.setColour (juce::TextButton::buttonColourId, kRed.withAlpha (.6f));
+    pauseButton.setColour (juce::TextButton::buttonColourId, kAmber.withAlpha (.6f));
 }
 
 void HeaderBar::timerCallback()
@@ -82,8 +89,16 @@ void HeaderBar::timerCallback()
     else if (ctx.midi.mapMode()) statusText = "Mode Map : cliquez un contrôle pour l’affecter (M pour quitter)"_u8;
     else { statusHot = false; statusText = parts.joinIntoString (" · "_u8); }
 
-    playButton.setToggleState (ctx.nodes.isPlaying(), juce::dontSendNotification);
-    if (stopFlashUntilMs > 0 && now > stopFlashUntilMs) { stopFlashUntilMs = 0; stopButton.removeColour (juce::TextButton::buttonColourId); }
+    const auto tr = ctx.nodes.transport();
+    const int held = ctx.nodes.heldAt();
+    const bool armed = tr.state == NodeManager::Transport::Play && MasterClock::nowUs() < tr.tMaster;
+    transportText = held >= 0 ? "attente GO · point "_u8 + juce::String (held + 1)
+                  : armed ? "départ…"_u8
+                  : tr.state == NodeManager::Transport::Pause ? "en pause"_u8 : juce::String();
+    transportColour = held >= 0 ? kRed : armed ? kGreen : kAmber;
+    playButton.setToggleState (tr.state == NodeManager::Transport::Play, juce::dontSendNotification);
+    pauseButton.setToggleState (tr.state == NodeManager::Transport::Pause, juce::dontSendNotification);
+    if (stopFlashUntilMs > 0 && now > stopFlashUntilMs) { stopFlashUntilMs = 0; pauseButton.removeColour (juce::TextButton::buttonColourId); }
     midiActive = ctx.midi.msSinceLastActivity() < 150;
     repaint();
 }
@@ -106,10 +121,17 @@ void HeaderBar::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (kFontSmall));
     g.drawText ("v" MAPA_VERSION_STRING, versionArea, juce::Justification::bottomLeft);
 
-    // transport : horloge en vert pendant la lecture
-    g.setColour (ctx.nodes.isPlaying() ? kGreen : kText);
+    // transport : horloge en vert pendant la lecture, ambre en pause ; état à côté
+    const auto st = ctx.nodes.transport().state;
+    g.setColour (st == NodeManager::Transport::Play ? kGreen : st == NodeManager::Transport::Pause ? kAmber : kText);
     g.setFont (monoFont (kFontClock));
-    g.drawText (clockText, clockArea, juce::Justification::centred);
+    g.drawText (clockText, clockArea, juce::Justification::centredRight);
+    if (transportText.isNotEmpty())
+    {
+        g.setColour (transportColour);
+        g.setFont (juce::FontOptions (kFontSmall, juce::Font::bold));
+        g.drawText (transportText, transportArea, juce::Justification::centredLeft, true);
+    }
 
     // ligne d'état, ou bannière persistante
     if (banner.isNotEmpty())
@@ -139,9 +161,11 @@ void HeaderBar::resized()
     logoArea = row.removeFromLeft (textWidth (bold, "MAPA") + 6).expanded (0, 2);
     versionArea = row.removeFromLeft (textWidth (juce::FontOptions (kFontSmall), "v" MAPA_VERSION_STRING) + 4).withTrimmedBottom (3);
     row.removeFromLeft (2 * kHPad);
-    playButton.setBounds (row.removeFromLeft (buttonWidth (playButton, 72)));
-    row.removeFromLeft (kGap);
-    stopButton.setBounds (row.removeFromLeft (buttonWidth (stopButton, 72)));
+    for (auto* b : { &rewindButton, &playButton, &pauseButton, &stopButton })
+    {
+        b->setBounds (row.removeFromLeft (buttonWidth (*b, 38)));
+        row.removeFromLeft (kGap);
+    }
     aboutButton.setBounds (row.removeFromRight (buttonWidth (aboutButton, 0)));
     row.removeFromRight (kGap);
     helpButton.setBounds (row.removeFromRight (buttonWidth (helpButton, 54)));
@@ -150,7 +174,9 @@ void HeaderBar::resized()
     row.removeFromRight (kGap);
     sessionButton.setBounds (row.removeFromRight (juce::jmin (240, buttonWidth (sessionButton, 120))));
     row.removeFromRight (kGap);
-    clockArea = row;
+    clockArea = row.removeFromLeft (juce::jmin (row.getWidth() / 2, textWidth (monoFont (kFontClock), "00:00.000") + 2 * kHPad));
+    row.removeFromLeft (kGap);
+    transportArea = row;
 
     auto status = r.withTrimmedBottom (2).reduced (kHPad, 0);
     dotArea = status.removeFromRight (12).withSizeKeepingCentre (9, 9);

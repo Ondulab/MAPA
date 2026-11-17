@@ -20,7 +20,9 @@ public:
     struct Target
     {
         // SelectNode / SelectPrev / SelectNext : sélectionner un oiseau par note (ajoutés en fin, format de session inchangé).
-        enum Kind { NodeGain = 0, MasterGain, Play, Stop, Go, FxParameter, FxToggle, NodeMute, NodeSolo, SelectNode, SelectPrev, SelectNext };
+        // Pause, Rewind (⏮), PlayerPad (lecteur `parameter` de l'oiseau `mac` : appui avec vélocité, relâchement) : plan 0.3.
+        enum Kind { NodeGain = 0, MasterGain, Play, Stop, Go, FxParameter, FxToggle, NodeMute, NodeSolo, SelectNode, SelectPrev, SelectNext,
+                    Pause, Rewind, PlayerPad };
         Kind kind = NodeGain;
         juce::String mac; // oiseau visé ; vide = oiseau sélectionné (NodeGain, NodeMute, NodeSolo, FxParameter, FxToggle)
         int parameter = 0; // identifiant stable, FxParameters.h

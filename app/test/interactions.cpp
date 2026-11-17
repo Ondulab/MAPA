@@ -8,6 +8,7 @@
 #include "midi/MidiScope.h"
 #include "project/ProjectStore.h"
 #include "nodes/NodeManager.h"
+#include "nodes/DocSync.h"
 #include "files/FileSyncService.h"
 #include "cues/CueList.h"
 #include "mapa_osc.h"
@@ -107,8 +108,33 @@ static int transportV2Probe()
     if(!waitFor(acked,3)){std::cerr<<"FAIL: STOP acknowledged"<<std::endl;return 1;}
     pump(300);
     for(auto&n:birds())if(n.piecePosUs!=0){std::cerr<<"FAIL: STOP returns to the start"<<std::endl;return 1;}
+
+    // lecteurs et partition par DocSync, puis pad et point d'arrêt
+    DocSync docs(nm);
+    const juce::String score="{\"format\":\"mapa-score\",\"version\":1,\"voices_reserved\":1,"
+        "\"clips\":[{\"id\":1,\"file\":\"nappe.wav\",\"at_us\":0}],\"holds\":[{\"at_us\":400000}]}";
+    docs.scoreFor=[score](const juce::String&){return score;};
+    const auto mac=birds()[0].mac;
+    PlayerSlot pad;pad.file="appel.wav";pad.mode=PlayerSlot::Toggle;
+    nm.setPlayerSlot(mac,0,pad);
+    docs.refreshNow();
+    if(!waitFor([&]{for(auto&n:birds())if(!docs.upToDate(n.mac))return false;return true;},8))
+        {std::cerr<<"FAIL: players and score pushed to every bird"<<std::endl;return 1;}
+    nm.triggerPlayer(mac,0,MAPA_ACT_PRESS,1.0f);
+    auto padState=[&]{for(auto&n:birds())if(n.mac==mac)return n.playerState[0];return -1;};
+    if(!waitFor([&]{return padState()==2;},3)){std::cerr<<"FAIL: pad playing"<<std::endl;return 1;}
+    nm.triggerPlayer(mac,0,MAPA_ACT_PRESS,1.0f);
+    if(!waitFor([&]{return padState()==0;},3)){std::cerr<<"FAIL: toggle pad stops"<<std::endl;return 1;}
+    nm.transportPlay(100);
+    if(!waitFor([&]{return nm.heldAt()==0&&nm.transport().state==NodeManager::Transport::Pause;},4))
+        {std::cerr<<"FAIL: hold point reached, master waits for GO"<<std::endl;return 1;}
+    if(std::llabs(nm.piecePositionUs()-400000)>20000){std::cerr<<"FAIL: held at 0.4 s"<<std::endl;return 1;}
+    nm.transportPlay(100); // GO
+    if(!waitFor([&]{for(auto&n:birds())if(n.piecePosUs<=420000)return false;return true;},3))
+        {std::cerr<<"FAIL: GO resumes after the hold"<<std::endl;return 1;}
+    nm.transportStop(50);
     nm.stop();
-    std::cout<<"Transport v2: play, pause, seek, resume and stop acknowledged by every bird despite 30 % losses"<<std::endl;
+    std::cout<<"Transport v2: play, pause, seek, resume, stop acknowledged despite 30 % losses; players and score pushed; pad toggled; hold point and GO"<<std::endl;
     return 0;
 }
 

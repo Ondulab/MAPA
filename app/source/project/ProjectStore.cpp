@@ -49,6 +49,7 @@ bool save (const juce::File& f, NodeManager& nodes, const MidiLearn& midi, const
         o->setProperty ("mute", n.mute);
         o->setProperty ("file", n.file);
         o->setProperty ("loop", n.loop);
+        o->setProperty ("players", PlayerDoc::bankToVar (n.players));
         o->setProperty ("paOn", n.paOn);
         o->setProperty ("outRoute", n.outRoute);
         o->setProperty ("outVolDb", n.outVolDb);
@@ -98,6 +99,7 @@ bool load (const juce::File& f, NodeManager& nodes, MidiLearn& midi, RoomSetting
             n.mute = (bool) e.getProperty ("mute", false);
             n.file = e.getProperty ("file", "").toString();
             n.loop = (bool) e.getProperty ("loop", false);
+            n.players = PlayerDoc::bankFromVar (e.getProperty ("players", {}));
             n.paOn = (bool) e.getProperty ("paOn", true);
             n.outRoute = (int) e.getProperty ("outRoute", 0);
             n.outVolDb = (int) e.getProperty ("outVolDb", 0);

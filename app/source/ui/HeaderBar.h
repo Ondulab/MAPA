@@ -4,7 +4,7 @@
 #include "ui/MidiControls.h"
 
 /**
- * En-tête (kHeaderH) : identité (logo, version), transport (PLAY, STOP, horloge), outils (Session, MIDI, Aide,
+ * En-tête (kHeaderH) : identité (logo, version), transport (⏮ ▶ ❚❚ ■, position de la pièce, état), outils (Session, MIDI, Aide,
  * À propos), puis la ligne d'état (oiseaux en ligne · MIDI · cue suivante) ou une bannière persistante.
  */
 class HeaderBar : public juce::Component, private juce::Timer
@@ -18,20 +18,22 @@ public:
     void setSessionSaved (juce::Time when);
     /** Bannière persistante à la place de la ligne d'état (texte vide : aucune). */
     void setBanner (const juce::String& text, juce::Colour colour);
-    /** STOP déclenché au clavier (Échap) : le bouton clignote 300 ms pour que la cause soit visible. */
+    /** Pause d'urgence au clavier (Échap) : le bouton clignote 300 ms pour que la cause soit visible. */
     void flashStop();
-    std::function<void()> onPlay, onStop;
+    std::function<void()> onPlay, onStop, onPause, onRewind;
     /** Menus de l'en-tête : le bouton est passé pour ancrer le menu sous lui. */
     std::function<void (juce::Button&)> onSessionMenu, onMidiMenu, onHelpMenu, onAboutMenu;
 
 private:
     void timerCallback() override;
     AppContext& ctx;
-    MidiButton playButton { "PLAY" }, stopButton { "STOP" };
+    MidiButton rewindButton { "⏮"_u8 }, playButton { "▶"_u8 }, pauseButton { "❚❚"_u8 }, stopButton { "■"_u8 };
+    juce::String transportText; // « départ… », « en pause », « attente GO · point 2 »
+    juce::Colour transportColour;
     juce::TextButton sessionButton { "Session" }, midiButton { "MIDI" }, helpButton { "Aide" }, aboutButton { "À propos"_u8 };
     juce::String clockText, statusText, sessionName, savedText, banner;
     juce::Colour bannerColour;
     bool midiActive = false, statusHot = false;
     double stopFlashUntilMs = 0;
-    juce::Rectangle<int> logoArea, versionArea, clockArea, statusArea, dotArea;
+    juce::Rectangle<int> logoArea, versionArea, clockArea, transportArea, statusArea, dotArea;
 };

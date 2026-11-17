@@ -62,6 +62,7 @@ target_sources(MapaMaster PRIVATE
     source/Main.cpp
     source/MainComponent.cpp
     source/nodes/NodeManager.cpp
+    source/nodes/DocSync.cpp
     source/nodes/SerialWifi.cpp
     source/nodes/SerialFlasher.cpp
     source/nodes/FirmwareBundle.cpp

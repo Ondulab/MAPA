@@ -15,7 +15,7 @@ target_link_libraries(MapaFileSyncProbe PRIVATE juce::juce_core juce::juce_crypt
 juce_add_console_app(MapaInteractionProbe)
 juce_generate_juce_header(MapaInteractionProbe)
 target_sources(MapaInteractionProbe PRIVATE interactions.cpp
-    ../source/midi/MidiLearn.cpp ../source/nodes/NodeManager.cpp ../source/project/ProjectStore.cpp
+    ../source/midi/MidiLearn.cpp ../source/nodes/NodeManager.cpp ../source/nodes/DocSync.cpp ../source/project/ProjectStore.cpp
     ../source/cues/CueList.cpp ../source/files/FileSyncService.cpp ../source/files/FileSyncJob.cpp
     ../source/files/HttpClient.cpp ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
 target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol)

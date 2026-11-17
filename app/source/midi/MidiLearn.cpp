@@ -89,7 +89,8 @@ void MidiLearn::process (const juce::MidiMessage& m)
     const int key = keyFor (m);
     if (key < 0) return;
     const bool down = m.isController() ? m.getControllerValue() >= 64 : m.isNoteOn();
-    const bool rising = down && ! pressed[key];
+    const bool wasDown = pressed[key];
+    const bool rising = down && ! wasDown;
     pressed[key] = down;
     if (learning)
     {
@@ -113,7 +114,15 @@ void MidiLearn::process (const juce::MidiMessage& m)
     for (auto it = range.first; it != range.second; ++it) targets.push_back (it->second);
     for (const auto& t : targets)
     {
+        if (t.kind == Target::PlayerPad)
+        {
+            // pad : appui (vélocité, 1 en CC) et relâchement (0) ; les autres messages du même contrôle sont ignorés
+            if (down == wasDown && ! m.isNoteOn()) continue;
+            onControl (t, down ? (m.isController() ? 1.0f : juce::jmax (0.05f, m.getFloatVelocity())) : 0.0f);
+            continue;
+        }
         const bool action = t.kind == Target::Play || t.kind == Target::Stop || t.kind == Target::Go
+                            || t.kind == Target::Pause || t.kind == Target::Rewind
                             || t.kind == Target::SelectNode || t.kind == Target::SelectPrev || t.kind == Target::SelectNext;
         const bool toggle = t.kind == Target::FxToggle || t.kind == Target::NodeMute || t.kind == Target::NodeSolo;
         if ((action || (toggle && ! m.isController())) && ! rising) continue;

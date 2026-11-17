@@ -32,8 +32,10 @@ MainComponent::MainComponent()
         tabs.setCurrentTabIndex (1); // Mixer
         mixer->effects().setExpanded (true);
     };
-    header.onPlay = [this] { nodes.playAll (MAPA_DEFAULT_START_DELAY_MS); };
-    header.onStop = [this] { nodes.stopAll (300); };
+    header.onPlay = [this] { nodes.transportPlay (nodes.suggestedStartDelayMs()); };
+    header.onPause = [this] { nodes.transportPause (10); };
+    header.onStop = [this] { nodes.transportStop (300); };
+    header.onRewind = [this] { nodes.transportSeek (0, nodes.suggestedStartDelayMs()); };
     addAndMakeVisible (header);
     header.setSessionName(currentSession.getFileNameWithoutExtension());
     header.onSessionMenu=[this](juce::Button& b){showSessionMenu(b);};header.onMidiMenu=[this](juce::Button& b){showMidiMenu(b);};
@@ -155,8 +157,17 @@ void MainComponent::handleMidi (const MidiLearn::Target& t, float norm)
     {
         case K::NodeGain: nodes.setGainDb (mac, db, AppContext::kGainRampMs); break;
         case K::MasterGain: nodes.setMasterDb (db); break;
-        case K::Play: nodes.playAll (MAPA_DEFAULT_START_DELAY_MS); break;
-        case K::Stop: nodes.stopAll (300); break;
+        case K::Play: nodes.transportPlay (nodes.suggestedStartDelayMs()); break;
+        case K::Stop: nodes.transportStop (300); break;
+        case K::Pause: nodes.transportPause (10); break;
+        case K::Rewind: nodes.transportSeek (0, nodes.suggestedStartDelayMs()); break;
+        case K::PlayerPad:
+        {
+            const int slot = juce::jlimit (0, MAPA_PLAYERS - 1, t.parameter);
+            nodes.triggerPlayer (mac, slot, norm > 0 ? MAPA_ACT_PRESS : MAPA_ACT_RELEASE, norm > 0 ? norm : 1.0f,
+                                 node.players[(size_t) slot].synced);
+            break;
+        }
         case K::Go: cues.go(); break;
         case K::FxParameter:
         case K::FxToggle:
@@ -231,8 +242,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
 {
     if (k == juce::KeyPress::spaceKey)
     {
-        if (nodes.isPlaying()) nodes.stopAll (300);
-        else nodes.playAll (MAPA_DEFAULT_START_DELAY_MS);
+        if (nodes.isPlaying()) nodes.transportPause (10);
+        else nodes.transportPlay (nodes.suggestedStartDelayMs());
+        return true;
+    }
+    if (k == juce::KeyPress::homeKey)
+    {
+        nodes.transportSeek (0, nodes.suggestedStartDelayMs()); // ⏮ : retour au début
+        return true;
+    }
+    if (k == juce::KeyPress (juce::KeyPress::escapeKey, juce::ModifierKeys::shiftModifier, 0))
+    {
+        nodes.transportStop (300); // ⇧Échap : arrêt et retour au début
         return true;
     }
     if (k == juce::KeyPress::returnKey)
@@ -254,7 +275,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     {
         if (guidedIndex >= 0) stopGuidedLearn (false);
         else if (midi.learningTarget()) midi.cancelLearn();
-        else { nodes.stopAll (300); header.flashStop(); }
+        else { nodes.transportPause (300); header.flashStop(); } // pause d'urgence : position gardée (C2)
         return true;
     }
     if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0))
@@ -424,9 +445,11 @@ void MainComponent::showShortcutsHelp()
     auto& d = MapaDialog::create (this, "Raccourcis clavier"_u8);
     d.setWidth (560);
     d.addParagraph ("Fenêtre principale"_u8,
-                    "Espace : PLAY / STOP\n"
+                    "Espace : lecture / pause (position gardée)\n"
                     "Entrée : GO (cue suivante)\n"
-                    "Échap : annule le MIDI learn, sinon STOP\n"
+                    "Échap : annule le MIDI learn, sinon pause d’urgence (fondu 0,3 s, position gardée)\n"
+                    "⇧Échap : arrêt et retour au début\n"
+                    "Origine : retour au début\n"
                     "⌘S : enregistrer la session\n"
                     "M : mode Map (affectations MIDI)\n"
                     "⌘← ⌘→ : oiseau précédent / suivant\n"
