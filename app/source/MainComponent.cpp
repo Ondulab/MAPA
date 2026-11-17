@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "ui/PlayersView.h"
+#include "ui/ReadinessPanel.h"
 #include "core/Text.h"
 #include "nodes/FxParameters.h"
 #include "MapaVersion.h"
@@ -37,6 +38,10 @@ MainComponent::MainComponent()
     header.onPause = [this] { nodes.transportPause (10); };
     header.onStop = [this] { nodes.transportStop (300); };
     header.onRewind = [this] { nodes.transportSeek (0, nodes.suggestedStartDelayMs()); };
+    header.onReadiness = [this] (juce::Button& b) {
+        auto panel = std::make_unique<ReadinessPanel> (ctx);
+        juce::CallOutBox::launchAsynchronously (std::move (panel), b.getScreenBounds(), nullptr);
+    };
     addAndMakeVisible (header);
     header.setSessionName(currentSession.getFileNameWithoutExtension());
     header.onSessionMenu=[this](juce::Button& b){showSessionMenu(b);};header.onMidiMenu=[this](juce::Button& b){showMidiMenu(b);};

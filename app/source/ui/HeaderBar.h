@@ -21,6 +21,8 @@ public:
     /** Pause d'urgence au clavier (Échap) : le bouton clignote 300 ms pour que la cause soit visible. */
     void flashStop();
     std::function<void()> onPlay, onStop, onPause, onRewind;
+    /** Bouton « Prêt à jouer · n/m » : ouvre le panneau (ancré sous le bouton). */
+    std::function<void (juce::Button&)> onReadiness;
     /** Menus de l'en-tête : le bouton est passé pour ancrer le menu sous lui. */
     std::function<void (juce::Button&)> onSessionMenu, onMidiMenu, onHelpMenu, onAboutMenu;
 
@@ -30,6 +32,7 @@ private:
     MidiButton rewindButton { "⏮"_u8 }, playButton { "▶"_u8 }, pauseButton { "❚❚"_u8 }, stopButton { "■"_u8 };
     juce::String transportText; // « départ… », « en pause », « attente GO · point 2 »
     juce::Colour transportColour;
+    juce::TextButton readyButton;
     juce::TextButton sessionButton { "Session" }, midiButton { "MIDI" }, helpButton { "Aide" }, aboutButton { "À propos"_u8 };
     juce::String clockText, statusText, sessionName, savedText, banner;
     juce::Colour bannerColour;

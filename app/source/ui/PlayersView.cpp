@@ -210,7 +210,7 @@ public:
         m.addItem (6, midi.isEmpty() ? "MIDI learn du pad…"_u8 : "MIDI learn du pad… ("_u8 + midi + ")");
         m.addItem (7, "Retirer l'affectation MIDI"_u8, midi.isNotEmpty());
         m.addSeparator();
-        m.addItem (8, "Vider l'emplacement"_u8, p.defined());
+        m.addItem (8, "Vider l'emplacement"_u8, p.defined() && ! ctx.showMode);
         const auto mac = n.mac;
         const bool synced = p.synced;
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
@@ -657,6 +657,7 @@ void PlayersView::select (const juce::String& mac, int slot)
 void PlayersView::timerCallback()
 {
     grid->refresh();
+    editor->setEnabled (! ctx.showMode); // mode Spectacle : réglages verrouillés, pads toujours jouables
     editor->repaint();
 }
 

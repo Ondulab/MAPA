@@ -1,6 +1,7 @@
 #include "ui/HeaderBar.h"
 #include "MapaVersion.h"
 #include "core/MasterClock.h"
+#include "core/Readiness.h"
 using namespace MapaTheme;
 
 namespace
@@ -25,11 +26,13 @@ HeaderBar::HeaderBar (AppContext& c) : ctx (c)
     playButton.setTooltip ("Lecture, ou GO après un point d'arrêt · Espace"_u8);
     pauseButton.setTooltip ("Pause, position gardée · Espace ; pause d'urgence · Échap"_u8);
     stopButton.setTooltip ("Arrêt et retour au début · ⇧Échap"_u8);
+    readyButton.onClick = [this] { if (onReadiness) onReadiness (readyButton); };
+    readyButton.setTooltip ("Prêt à jouer : réseau, fichiers, lecteurs, partition et effets de chaque oiseau ; mode Spectacle"_u8);
     sessionButton.onClick = [this] { if (onSessionMenu) onSessionMenu (sessionButton); };
     midiButton.onClick = [this] { if (onMidiMenu) onMidiMenu (midiButton); };
     helpButton.onClick = [this] { if (onHelpMenu) onHelpMenu (helpButton); };
     aboutButton.onClick = [this] { if (onAboutMenu) onAboutMenu (aboutButton); };
-    for (auto* b : std::initializer_list<juce::Button*> { &rewindButton, &playButton, &pauseButton, &stopButton, &sessionButton, &midiButton, &helpButton, &aboutButton })
+    for (auto* b : std::initializer_list<juce::Button*> { &rewindButton, &playButton, &pauseButton, &stopButton, &readyButton, &sessionButton, &midiButton, &helpButton, &aboutButton })
         addAndMakeVisible (b);
     setSessionName ({});
     startTimerHz (10);
@@ -92,6 +95,13 @@ void HeaderBar::timerCallback()
     const auto tr = ctx.nodes.transport();
     const int held = ctx.nodes.heldAt();
     const bool armed = tr.state == NodeManager::Transport::Play && MasterClock::nowUs() < tr.tMaster;
+    {
+        const auto [ok, total] = Readiness::count (ctx);
+        const auto text = ctx.showMode ? "SPECTACLE · "_u8 + juce::String (ok) + "/" + juce::String (total)
+                                       : "Prêt à jouer · "_u8 + juce::String (ok) + "/" + juce::String (total);
+        if (readyButton.getButtonText() != text) { readyButton.setButtonText (text); resized(); }
+        readyButton.setColour (juce::TextButton::buttonColourId, (total > 0 && ok == total ? kGreen : kRed).withAlpha (ctx.showMode ? .45f : .18f));
+    }
     transportText = held >= 0 ? "attente GO · point "_u8 + juce::String (held + 1)
                   : armed ? "départ…"_u8
                   : tr.state == NodeManager::Transport::Pause ? "en pause"_u8 : juce::String();
@@ -173,6 +183,8 @@ void HeaderBar::resized()
     midiButton.setBounds (row.removeFromRight (buttonWidth (midiButton, 54)));
     row.removeFromRight (kGap);
     sessionButton.setBounds (row.removeFromRight (juce::jmin (240, buttonWidth (sessionButton, 120))));
+    row.removeFromRight (kGap);
+    readyButton.setBounds (row.removeFromRight (buttonWidth (readyButton, 120)));
     row.removeFromRight (kGap);
     clockArea = row.removeFromLeft (juce::jmin (row.getWidth() / 2, textWidth (monoFont (kFontClock), "00:00.000") + 2 * kHPad));
     row.removeFromLeft (kGap);
