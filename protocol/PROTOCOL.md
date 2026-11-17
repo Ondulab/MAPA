@@ -49,7 +49,7 @@ nœud : t4 à la réception
 | Adresse | Arguments | Effet |
 |---|---|---|
 | `/mapa/play` | `i:track s:file h:t_start_master_us h:pos_smp i:loop` | Lecture à `t_start` (temps maître). `file` vide = premier `.wav` de la SD. Si `t_start` est déjà passé, le nœud démarre à la position courante. |
-| `/mapa/stop` | `h:t_master_us i:fade_ms` | `t_master_us` à 0 = immédiatement. |
+| `/mapa/stop` | `h:t_master_us i:fade_ms` | `t_master_us` à 0 = immédiatement. Le maître renvoie STOP tant qu'un hello émis plus de `fade_ms` + 150 ms après l'envoi annonce encore `ARMED` ou `PLAYING` (paquet perdu, oiseau hors ligne au moment de l'arrêt). Une lecture lancée ensuite par KEY1 n'est pas touchée. |
 | `/mapa/gain` | `i:track f:gain i:ramp_ms` | Gain linéaire, rampe côté nœud. Le maître envoie le gain **effectif**, après mute, solo et gain maître. |
 | `/mapa/identify` | `i:duration_ms` | LED rapide et arpège la-do#-mi (880/1109/1319 Hz) répété toutes les 0,9 s, impossible à confondre avec un contenu. |
 | `/mapa/config` | `s:name s:color` | Stockés en NVS, écrits seulement s'ils changent. |

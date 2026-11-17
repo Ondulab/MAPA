@@ -54,6 +54,15 @@ struct NodeInfo
     float limiterGain = 1;
     int renderMaxUs = 0;
 
+    // --- STOP du maître en attente de confirmation (non persisté).
+    // Le STOP part en UDP : tant qu'un hello émis après la fin du fondu annonce
+    // encore une lecture, le maître le renvoie. Une lecture lancée ensuite par
+    // KEY1 (secours local) n'est pas concernée : stopPending est retombé.
+    bool stopPending = false;
+    double stopSentMs = 0;
+    int stopFadeMs = 0;
+    bool stopRetryLogged = false;
+
     // --- UI
     double keyFlashUntilMs = 0;  // appui KEY1 sur le nœud
     double identifyUntilMs = 0;  // identification en cours (anneau pulsant sur le plan)

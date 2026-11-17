@@ -10,12 +10,71 @@
 #include "nodes/NodeManager.h"
 #include "files/FileSyncService.h"
 #include "cues/CueList.h"
+#include "mapa_osc.h"
+#include "mapa_protocol.h"
 #include <iostream>
 #include <cstdlib>
 static void require(bool result,const char* test){if(!result){std::cerr<<"FAIL: "<<test<<std::endl;std::exit(1);}}
+
+// Faux oiseau UDP : envoie des hello, compte les /mapa/stop reçus (sans jamais les appliquer : STOP perdu).
+struct FakeBird
+{
+    juce::DatagramSocket sock{false};
+    int masterPort=0;
+    explicit FakeBird(int port):masterPort(port){sock.bindToPort(0);}
+    void hello(int state)
+    {
+        juce::uint8 out[512];
+        const int k=mapa_osc_build(out,sizeof out,MAPA_OSC_HELLO,"ssssiiiihisiiiii","70:4b:ca:00:00:01","test","Rouge-gorge","#00d9ff",
+                                   -50,4000,1000,state,(int64_t)0,1000,"a.wav",1,4096,MAPA_PROTOCOL_VERSION,MAPA_FX_PROTOCOL_VERSION,7);
+        sock.write("127.0.0.1",masterPort,out,k);
+    }
+    int stopsWithin(int ms)
+    {
+        int stops=0;const auto end=juce::Time::getMillisecondCounter()+(juce::uint32)ms;
+        while(juce::Time::getMillisecondCounter()<end)
+        {
+            if(sock.waitUntilReady(true,20)!=1)continue;
+            juce::uint8 buf[1024];const int n=sock.read(buf,sizeof buf,false);
+            mapa_osc_msg_t m;
+            if(n>0&&mapa_osc_parse(buf,(size_t)n,&m)==0&&juce::String(m.address)==MAPA_OSC_STOP)++stops;
+        }
+        return stops;
+    }
+};
+
+// STOP perdu en UDP : le maître le renvoie tant que l'oiseau annonce une lecture,
+// sans couper une lecture lancée ensuite par KEY1 (secours local).
+static void testStopReconciliation()
+{
+    NodeManager nm;int port=0;
+    for(int p=39150;p<39190&&port==0;++p)if(nm.start(p))port=p;
+    require(port!=0,"master test port available");
+    FakeBird bird(port);
+    bird.hello(MAPA_STATE_PLAYING);bird.stopsWithin(150);
+    require(nm.snapshot().size()==1,"fake bird discovered");
+    nm.stopAll(50,true);
+    require(bird.stopsWithin(250)==1,"STOP sent once");
+    bird.hello(MAPA_STATE_PLAYING);   // émis après la fin du fondu : l'oiseau n'a pas reçu l'arrêt
+    require(bird.stopsWithin(150)==1,"STOP resent while the bird still plays");
+    bool logged=false;for(const auto& l:nm.drainLog())logged|=l.contains("jouait encore");
+    require(logged,"lost STOP reported in the log");
+    bird.stopsWithin(150);
+    bird.hello(MAPA_STATE_IDLE);       // 300 ms après le renvoi : arrêt confirmé
+    require(bird.stopsWithin(250)==0,"no STOP once the bird reports idle");
+    bird.hello(MAPA_STATE_PLAYING);   // lecture locale par KEY1 après l'arrêt confirmé
+    require(bird.stopsWithin(250)==0,"local KEY1 playback is left alone");
+    nm.playAll(300);bird.stopsWithin(100);nm.stopAll(50,true);bird.stopsWithin(250);
+    bird.hello(MAPA_STATE_ARMED);     // PLAY reçu mais STOP perdu : armé
+    require(bird.stopsWithin(150)==1,"STOP resent to an armed bird");
+    nm.stop();
+    std::cout<<"Transport: lost STOP resent until the bird reports idle, KEY1 local playback preserved"<<std::endl;
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
+    testStopReconciliation();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

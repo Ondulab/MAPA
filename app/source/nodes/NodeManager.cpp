@@ -109,7 +109,7 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
         if (mac.isEmpty())
             return;
 
-        bool cameOnline = false, isNew = false;
+        bool cameOnline = false, isNew = false, stopRetry = false, stopRetryDetail = false;
         juce::String shownName;
         {
             const juce::ScopedLock sl (lock);
@@ -157,6 +157,26 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
             n->lastSeenMs = nowMs();
             n->everSeen = true;
 
+            // STOP non confirmé : ce hello a été émis après la fin du fondu (marge 150 ms)
+            if (n->stopPending && n->lastSeenMs > n->stopSentMs + n->stopFadeMs + 150.0)
+            {
+                if (n->state == MAPA_STATE_PLAYING || n->state == MAPA_STATE_ARMED)
+                {
+                    stopRetry = ! n->stopRetryLogged;
+                    n->stopRetryLogged = true;
+                    n->stopSentMs = n->lastSeenMs;
+                    juce::uint8 stopMsg[64];
+                    const int ks = mapa_osc_build (stopMsg, sizeof stopMsg, MAPA_OSC_STOP, "hi", (int64_t) 0, n->stopFadeMs);
+                    if (ks > 0)
+                        sendTo (ip, port, stopMsg, ks);
+                    stopRetryDetail = true;
+                }
+                else
+                {
+                    n->stopPending = false;
+                }
+            }
+
             if (n->name.isEmpty() && n->nodeName.isNotEmpty())
                 n->name = n->nodeName; // on adopte le nom stocké dans le nœud
             shownName = n->displayName();
@@ -187,6 +207,10 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
             log (isNew ? "Nouvel oiseau « "_u8 + shownName + " » découvert"_u8 : "« "_u8 + shownName + " » en ligne"_u8);
             detail (shownName + " : " + mac + " @ " + ip + ":" + juce::String (port) + " fw " + juce::String::fromUTF8 (mapa_osc_get_str (&m, 1, "?")));
         }
+        if (stopRetry)
+            log ("« "_u8 + shownName + " » jouait encore après STOP : arrêt renvoyé"_u8);
+        if (stopRetryDetail)
+            detail (shownName + " : STOP renvoyé (état "_u8 + juce::String (mapa_osc_get_i32 (&m, 7, 0)) + ")"_u8);
         return;
     }
 
@@ -604,12 +628,15 @@ void NodeManager::playAll (int startDelayMs)
         playStartUs = MasterClock::nowUs() + (juce::int64) startDelayMs * 1000;
         playing = true;
         const auto now = nowMs();
-        for (const auto& n : nodes)
+        for (auto& n : nodes)
+        {
+            n.stopPending = false;
             if (n.isOnline (now, timeoutMs()))
             {
                 sendPlayLocked (n);
                 ++count;
             }
+        }
     }
     log ("PLAY : "_u8 + juce::String (count) + (count > 1 ? " oiseaux" : " oiseau"));
     detail ("PLAY : départ à T+"_u8 + juce::String (startDelayMs) + " ms");
@@ -622,9 +649,18 @@ void NodeManager::stopAll (int fadeMs, bool quiet)
     {
         const juce::ScopedLock sl (lock);
         playing = false;
-        if (k > 0)
-            for (const auto& n : nodes)
+        const auto now = nowMs();
+        for (auto& n : nodes)
+        {
+            // y compris les oiseaux hors ligne : ils jouent peut-être encore et
+            // recevront l'arrêt à leur premier hello (réconciliation)
+            n.stopPending = true;
+            n.stopSentMs = now;
+            n.stopFadeMs = juce::jmax (0, fadeMs);
+            n.stopRetryLogged = false;
+            if (k > 0)
                 sendToNode (n, out, k);
+        }
     }
     if (! quiet) log ("STOP");
     detail ("STOP (fondu " + juce::String (fadeMs) + " ms)");

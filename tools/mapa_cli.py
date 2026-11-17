@@ -276,8 +276,13 @@ def fx_config_valid(a: list) -> bool:
 
 class FakeNode:
     def __init__(self, index: int, master_host: str, broadcast: bool, fx_caps: int = FX_CAPS_ALL,
-                 fx_ack: bool = True, fx_reduction_db: float = 4.0, master_port: int = PORT_MASTER):
+                 fx_ack: bool = True, fx_reduction_db: float = 4.0, master_port: int = PORT_MASTER,
+                 drop: float = 0.0, latency_ms: float = 0.0):
         self.index = index
+        # réseau dégradé simulé : chaque paquet reçu est perdu avec la probabilité `drop`,
+        # ou traité après un retard tiré entre latency_ms/2 et latency_ms
+        self.drop = drop
+        self.latency_ms = latency_ms
         self.mac = "02:4d:41:50:41:%02x" % index  # préfixe local administré
         self.name = ""
         self.color = ""
@@ -403,46 +408,55 @@ class FakeNode:
                 data, addr = self.sock.recvfrom(2048)
             except OSError:
                 return
-            t4 = self.local_us()
-            msg = osc_parse(data)
-            if not msg:
+            if self.drop and random.random() < self.drop:
                 continue
-            address, types, args = msg
-            if address == "/mapa/welcome":
-                if self.master != addr:
-                    print(f"[sim {self.index}] maître = {addr[0]}:{addr[1]}")
-                self.master = addr
-            elif address == "/mapa/sync/pong":
-                t1, t2, t3 = args[:3]
-                rtt = (t4 - t1) - (t3 - t2)
-                off = ((t2 - t1) + (t3 - t4)) // 2
-                self.samples = (self.samples + [(rtt, off)])[-16:]
-                best = min(self.samples)
-                self.rtt, self.offset_est = best
-            elif address == "/mapa/play":
-                t_master = args[2]
-                self.t_start_local = t_master - self.offset_est
-                if args[1]:
-                    self.file = args[1]
-                self.state = 1
-            elif address == "/mapa/stop":
-                self.state = 0
-                print(f"[sim {self.index}] ■ stop")
-            elif address == "/mapa/gain":
-                self.gain = args[1]
-            elif address == "/mapa/identify":
-                self.ident_until = time.monotonic() + args[0] / 1000
-                print(f"[sim {self.index}] ★ identify {args[0]} ms")
-            elif address == "/mapa/config":
-                self.name, self.color = args[0], args[1] if len(args) > 1 else self.color
-                print(f"[sim {self.index}] config nom={self.name} couleur={self.color}")
-            elif address == "/mapa/fx/set":
-                if types == FX_SET_TYPES and len(args) == 29:
-                    self._fx_set(args)
-                else:
-                    print(f"[sim {self.index}] /mapa/fx/set ignoré : {len(args)} arguments, types {types}")
-            elif address == "/mapa/audio/out":
-                pass
+            if self.latency_ms > 0:
+                delay = random.uniform(self.latency_ms / 2, self.latency_ms) / 1000
+                threading.Timer(delay, self._handle, (data, addr)).start()
+            else:
+                self._handle(data, addr)
+
+    def _handle(self, data: bytes, addr):
+        t4 = self.local_us()
+        msg = osc_parse(data)
+        if not msg:
+            return
+        address, types, args = msg
+        if address == "/mapa/welcome":
+            if self.master != addr:
+                print(f"[sim {self.index}] maître = {addr[0]}:{addr[1]}")
+            self.master = addr
+        elif address == "/mapa/sync/pong":
+            t1, t2, t3 = args[:3]
+            rtt = (t4 - t1) - (t3 - t2)
+            off = ((t2 - t1) + (t3 - t4)) // 2
+            self.samples = (self.samples + [(rtt, off)])[-16:]
+            best = min(self.samples)
+            self.rtt, self.offset_est = best
+        elif address == "/mapa/play":
+            t_master = args[2]
+            self.t_start_local = t_master - self.offset_est
+            if args[1]:
+                self.file = args[1]
+            self.state = 1
+        elif address == "/mapa/stop":
+            self.state = 0
+            print(f"[sim {self.index}] ■ stop")
+        elif address == "/mapa/gain":
+            self.gain = args[1]
+        elif address == "/mapa/identify":
+            self.ident_until = time.monotonic() + args[0] / 1000
+            print(f"[sim {self.index}] ★ identify {args[0]} ms")
+        elif address == "/mapa/config":
+            self.name, self.color = args[0], args[1] if len(args) > 1 else self.color
+            print(f"[sim {self.index}] config nom={self.name} couleur={self.color}")
+        elif address == "/mapa/fx/set":
+            if types == FX_SET_TYPES and len(args) == 29:
+                self._fx_set(args)
+            else:
+                print(f"[sim {self.index}] /mapa/fx/set ignoré : {len(args)} arguments, types {types}")
+        elif address == "/mapa/audio/out":
+            pass
 
 
 def parse_fx_caps(specs: list[str] | None, count: int) -> list[int]:
@@ -465,13 +479,18 @@ def parse_fx_caps(specs: list[str] | None, count: int) -> list[int]:
 def cmd_simulate(ns):
     caps = parse_fx_caps(ns.fx_caps, ns.count)
     no_ack = set(range(ns.count)) if ns.fx_no_ack == [] else set(ns.fx_no_ack or [])
+    if not 0 <= ns.drop <= 1:
+        raise SystemExit("--drop : probabilité entre 0 et 1")
     nodes = [FakeNode(i, ns.master, ns.broadcast, fx_caps=caps[i], fx_ack=i not in no_ack,
-                      fx_reduction_db=ns.fx_reduction) for i in range(ns.count)]
+                      fx_reduction_db=ns.fx_reduction, drop=ns.drop, latency_ms=ns.latency)
+             for i in range(ns.count)]
     for n in nodes:
         n.start()
     print(f"{ns.count} faux nœuds actifs → hello vers {ns.master}:{PORT_MASTER}"
           f"{' (broadcast)' if ns.broadcast else ''}. FX v2 : capacités {caps}, "
-          f"sans accusé {sorted(no_ack) or 'aucun'}, réduction max {ns.fx_reduction:g} dB. Ctrl+C pour arrêter.")
+          f"sans accusé {sorted(no_ack) or 'aucun'}, réduction max {ns.fx_reduction:g} dB"
+          f"{f', pertes {ns.drop:.0%}' if ns.drop else ''}{f', latence ≤ {ns.latency:g} ms' if ns.latency else ''}."
+          " Ctrl+C pour arrêter.")
     try:
         while True:
             time.sleep(1)
@@ -601,6 +620,10 @@ def main():
                     help="panne simulée : /mapa/fx/state ne confirme jamais (tous les nœuds, ou ceux listés)")
     sp.add_argument("--fx-reduction", type=float, default=4.0, metavar="DB",
                     help="réduction maximale du limiteur simulée quand il est actif (défaut 4 dB, 0 = aucune)")
+    sp.add_argument("--drop", type=float, default=0.0, metavar="P",
+                    help="réseau dégradé : probabilité de perdre chaque paquet reçu (0 à 1)")
+    sp.add_argument("--latency", type=float, default=0.0, metavar="MS",
+                    help="réseau dégradé : retard de traitement tiré entre MS/2 et MS")
     sp.set_defaults(func=cmd_simulate)
 
     sp = sub.add_parser("sniff", help="affiche les messages OSC reçus")
