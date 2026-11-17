@@ -60,7 +60,7 @@ Départ : `immédiat` (dès réception) ou `synchronisé` (à la date indiquée 
 L'oiseau tient une **horloge de pièce** `p(t)` en microsecondes, ancrée par le dernier état de transport reçu :
 
 - `PLAY (t0, p0)` : `p(t) = p0 + (t − t0)` pour `t ≥ t0` (temps maître).
-- `PAUSE (t0, p0)` : à `t0`, toutes les voix passent en pause (fondu 10 ms ou `fade_ms`) ; `p = p0` figé.
+- `PAUSE (t0, p0)` : à `t0`, toutes les voix commencent un fondu de pause (10 ms ou `fade_ms`). Le son continue d'avancer pendant le fondu : l'horloge de pièce aussi, et elle se fige **à la fin** du fondu, à `p0` (calculé par le maître : position à `t0` + durée du fondu). Sans cette règle, chaque pause décalerait le son de la durée du fondu par rapport à l'horloge (défaut trouvé par les tests).
 - `STOP (t0, fade_ms)` : fondu `fade_ms`, toutes les voix libérées, `p = 0`.
 
 La partition est jouée sur `p(t)`. Les lecteurs directs ne dépendent pas de `p`, mais la **pause globale les met aussi en pause** et la reprise les relance au même endroit.
@@ -71,7 +71,7 @@ Un **point d'arrêt** de la partition à `p = h` produit une pause locale exacte
 
 ### 4.1 Hello
 
-Arguments 0–15 inchangés ; ajout de `i:voices` (17ᵉ argument, index 16) = nombre de voix du firmware. `proto` (index 13) = 2. Un maître v1 ignore l'argument en plus (`mapa_osc_get_*` par index).
+Arguments 0–15 inchangés ; ajout de `i:voices` (index 16) = nombre de voix du firmware et `i:http_port` (index 17, 80 sur une carte ; le simulateur annonce le sien). `proto` (index 13) = 2. Un maître v1 ignore les arguments en plus (`mapa_osc_get_*` par indice). État 4 = PAUSED.
 
 ### 4.2 Transport
 
@@ -90,7 +90,7 @@ Arguments 0–15 inchangés ; ajout de `i:voices` (17ᵉ argument, index 16) = n
 /mapa/voice/trig  i:rev i:player i:action h:t_master f:gain
                   action : 0 appui, 1 relâchement, 2 arrêt, 3 pause, 4 reprise, 5 retour au début
                   t_master = 0 : immédiat ; gain : multiplicateur (vélocité), 1 = nominal
-/mapa/voice/set   i:player f:gain_db f:speed i:ramp_ms
+/mapa/voice/set   i:player f:gain f:speed i:ramp_ms        (gain linéaire, speed 0 = inchangée)
 ```
 
 `trig` est un **événement** : le maître le répète 3 fois à 30 ms d'intervalle avec le même `rev`, l'oiseau ne l'applique qu'une fois (`rev` par lecteur). L'accusé est `trig_rev` dans `/mapa/voices`.
@@ -139,7 +139,7 @@ Remplacement à chaud (R6) : un clip en cours dont `id` existe dans la nouvelle 
 }
 ```
 
-`in` et `len` en trames du fichier, `len` en trames lues (durée jouée = `len / speed`). `voice` est attribuée par le Mac (coloriage d'intervalles, fondus inclus) ; l'oiseau vérifie qu'aucune voix ne porte deux clips simultanés et refuse sinon.
+`in` et `len` en trames du fichier, `len` en trames lues (durée jouée = `len / speed`). **Révision du 17/11** : l'oiseau attribue lui-même ses voix (le champ `voice` est ignoré). Une voix doit être chargée 0,4 s avant son départ : deux clips enchaînés sur un même oiseau occupent donc deux voix pendant ce recouvrement. Le Mac calcule le pic de voix en allongeant chaque clip de 0,4 s vers l'avant et refuse au-delà du budget ; `voices_reserved` = ce pic. Courbes de fondu : `lin`, `power` (égale puissance, `log` accepté) et `s`.
 
 ### 5.2 Lecteurs (`mapa-players`)
 

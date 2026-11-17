@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 #include "net.h"
 #include "node_config.h"
+#include "score_store.h"
 #include "sdcard.h"
 
 static const char *TAG = "http";
@@ -372,11 +373,67 @@ static esp_err_t wifi_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* ---- Partition et lecteurs (v2) : PUT = JSON + X-MAPA-SHA256, GET = résumé */
+static esp_err_t store_put(httpd_req_t *req, store_kind_t kind)
+{
+    if (req->content_len == 0 || req->content_len > SCORE_STORE_MAX_BYTES)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "corps vide ou trop long (96 Kio au plus)");
+    char expected[65] = "";
+    if (httpd_req_get_hdr_value_len(req, "X-MAPA-SHA256") > 0 &&
+        (httpd_req_get_hdr_value_str(req, "X-MAPA-SHA256", expected, sizeof expected) != ESP_OK ||
+         !mapa_sha256_valid(expected)))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "X-MAPA-SHA256 invalide");
+    char *body = heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body)
+        body = malloc(req->content_len);
+    if (!body)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "mémoire insuffisante");
+    size_t got = 0;
+    while (got < req->content_len) {
+        const int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT)
+            continue;
+        if (r <= 0) {
+            free(body);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "lecture du corps");
+        }
+        got += (size_t)r;
+    }
+    char err[160] = "", sha[65] = "";
+    bool persisted = false;
+    const int rc = score_store_put(kind, body, got, expected, &persisted, sha, err, sizeof err);
+    free(body);
+    if (rc == -2) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        return httpd_resp_sendstr(req, err);
+    }
+    if (rc != 0)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
+    char msg[200];
+    snprintf(msg, sizeof msg, "{\"ok\":true,\"persisted\":%s,\"sha256\":\"%s\"}", persisted ? "true" : "false", sha);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, msg);
+}
+
+static esp_err_t score_put(httpd_req_t *req) { return store_put(req, STORE_SCORE); }
+static esp_err_t players_put(httpd_req_t *req) { return store_put(req, STORE_PLAYERS); }
+
+static esp_err_t store_get(httpd_req_t *req, store_kind_t kind)
+{
+    char summary[200];
+    score_store_summary(kind, summary, sizeof summary);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, summary);
+}
+static esp_err_t score_get(httpd_req_t *req) { return store_get(req, STORE_SCORE); }
+static esp_err_t players_get(httpd_req_t *req) { return store_get(req, STORE_PLAYERS); }
+
 esp_err_t http_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 9;
+    cfg.max_uri_handlers = 13;
     cfg.recv_wait_timeout = 10;
     cfg.stack_size = 6144;
     cfg.core_id = 0;
@@ -394,6 +451,10 @@ esp_err_t http_server_start(void)
         {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
         {.uri = "/wifi", .method = HTTP_GET, .handler = wifi_get},
         {.uri = "/wifi", .method = HTTP_POST, .handler = wifi_post},
+        {.uri = MAPA_HTTP_SCORE, .method = HTTP_PUT, .handler = score_put},
+        {.uri = MAPA_HTTP_SCORE, .method = HTTP_GET, .handler = score_get},
+        {.uri = MAPA_HTTP_PLAYERS, .method = HTTP_PUT, .handler = players_put},
+        {.uri = MAPA_HTTP_PLAYERS, .method = HTTP_GET, .handler = players_get},
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; ++i)
         httpd_register_uri_handler(srv, &uris[i]);

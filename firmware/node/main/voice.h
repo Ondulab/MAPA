@@ -75,6 +75,10 @@ void voice_stream_start(voice_stream_t *s, const voice_region_t *reg, uint64_t o
 int voice_stream_fill(voice_stream_t *s, voice_ring_t *r, voice_read_fn read, void *ctx, int max_frames);
 
 /* ---- Consommateur -------------------------------------------------------- */
+/* Courbes de fondu : linéaire, égale puissance (sinus), en S (cosinus). */
+typedef enum { VOICE_CURVE_LINEAR = 0, VOICE_CURVE_POWER = 1, VOICE_CURVE_S = 2 } voice_curve_t;
+float voice_curve(int curve, float x);
+
 typedef enum {
     VOICE_IDLE = 0,
     VOICE_PLAYING,
@@ -93,6 +97,7 @@ typedef struct {
     float env, env_step;  /* enveloppe de pause / reprise / relâchement          */
     bool pausing, releasing;
     uint32_t fade_in, fade_out; /* en trames de sortie                         */
+    uint8_t curve_in, curve_out;/* voice_curve_t                                 */
     uint64_t rendered;    /* trames de sortie rendues (pour le fondu d'entrée)   */
     uint32_t underruns;   /* blocs où l'anneau était vide avant la fin           */
 } voice_t;

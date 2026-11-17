@@ -27,7 +27,10 @@ static uint32_t ms_to_frames(uint32_t ms) { return ms * (PB_RATE / 1000); }
 
 static void copy_name(char *dst, const char *src)
 {
-    snprintf(dst, PB_NAME, "%s", src ? src : "");
+    size_t n = src ? strnlen(src, PB_NAME - 1) : 0;
+    if (n)
+        memmove(dst, src, n);
+    dst[n] = 0;
 }
 
 double pb_clip_duration(const pb_clip_t *c)
@@ -163,6 +166,8 @@ static void voice_go(pb_t *pb, pb_voice_t *pv, uint32_t skip)
     voice_begin(&pv->v, pv->ready_total, pv->req_offset, pv->gain, pv->speed * rate_ratio, pv->fade_in, pv->fade_out,
                 declick);
     /* fondu d'entrée : reprend la courbe là où le départ décalé la place */
+    pv->v.curve_in = pv->curve_in;
+    pv->v.curve_out = pv->curve_out;
     if (pv->req_offset > 0 && pv->speed > 0.0f)
         pv->v.rendered = (uint64_t)((double)pv->req_offset / (double)pv->speed);
     if (skip)
@@ -235,6 +240,8 @@ static void schedule(pb_t *pb)
             pv->speed = c->speed > 0.0f ? c->speed : 1.0f;
             pv->fade_in = ms_to_frames(c->fade_in_ms);
             pv->fade_out = ms_to_frames(c->fade_out_ms);
+            pv->curve_in = c->curve_in;
+            pv->curve_out = c->curve_out;
         } else if (!desired && vi >= 0 && pb->voices[vi].phase != PV_ACTIVE) {
             pv_free(pb, vi);
         }
@@ -266,9 +273,11 @@ static void swap_score(pb_t *pb, pb_score_t *next)
         if (old && nw && clips_equal_for_playback(old, nw)) {
             pv->gain = nw->gain;
             pv->fade_out = ms_to_frames(nw->fade_out_ms);
+            pv->curve_out = nw->curve_out;
             if (pv->phase == PV_ACTIVE) {
                 voice_set_gain(&pv->v, nw->gain, PB_DECLICK * 2);
                 pv->v.fade_out = pv->fade_out;
+                pv->v.curve_out = pv->curve_out;
             }
         } else {
             pv_release(pb, i, PB_DECLICK);
@@ -418,6 +427,7 @@ static void player_start(pb_t *pb, int p, float vel, int64_t t_master)
     pv->speed = d->speed > 0.0f ? d->speed : 1.0f;
     pv->fade_in = ms_to_frames(d->fade_in_ms);
     pv->fade_out = ms_to_frames(d->fade_out_ms);
+    pv->curve_in = pv->curve_out = VOICE_CURVE_LINEAR;
     pb->player_voice[p] = i;
     pb->player_paused[p] = false;
 }

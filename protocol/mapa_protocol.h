@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MAPA_PROTOCOL_VERSION 1
+#define MAPA_PROTOCOL_VERSION 2 /* 2 : voix, lecteurs, partition (docs/SPEC_0.3.md) */
 
 /* Console USB : UART0, 8N1, sans contrôle de flux ; lignes UTF-8 terminées par LF. */
 #define MAPA_USB_PROTOCOL_VERSION 1
@@ -30,7 +30,12 @@ extern "C" {
 /* ---- OSC addresses: node -> master ------------------------------------- */
 /* /mapa/hello  s:mac s:fw s:name s:color i:rssi i:bat_mv i:sd_free_mb
  *              i:state h:offset_us i:rtt_us s:default_file i:codec
- *              i:psram_kb i:proto i:fx_proto i:fx_caps   (1 Hz, broadcast)  */
+ *              i:psram_kb i:proto i:fx_proto i:fx_caps
+ *              [v2] i:voices i:http_port                 (1 Hz, broadcast)
+ * Un maître lit les arguments par indice : un nœud v1 n'envoie pas les deux
+ * derniers (voices 0 = moteur v1 à une piste, http_port 0 = 80). */
+#define MAPA_HELLO_ARG_VOICES    16
+#define MAPA_HELLO_ARG_HTTP_PORT 17
 #define MAPA_OSC_HELLO      "/mapa/hello"
 /* /mapa/sync/ping  h:t1 (node clock, us)                                    */
 #define MAPA_OSC_SYNC_PING  "/mapa/sync/ping"
@@ -38,6 +43,11 @@ extern "C" {
 #define MAPA_OSC_METER      "/mapa/meter"
 /* /mapa/key  i:key_index i:pressed                                          */
 #define MAPA_OSC_KEY        "/mapa/key"
+/* [v2] /mapa/voices  i:transport_rev i:trig_rev s:score_sha h:piece_pos_us
+ *        i:hold i:free_voices i:refused  puis pour chaque lecteur
+ *        0..MAPA_PLAYERS-1 : i:state h:pos_frames              (10 Hz)
+ *   state lecteur : 0 arrêté, 1 chargement, 2 lecture, 3 pause ; hold -1 = aucun */
+#define MAPA_OSC_VOICES     "/mapa/voices"
 
 /* ---- OSC addresses: master -> node ------------------------------------- */
 /* /mapa/welcome  i:proto                    (reply to hello, sets master)  */
@@ -67,6 +77,19 @@ extern "C" {
 #define MAPA_OSC_FX_HPF     "/mapa/fx/hpf"
 /* /mapa/fx/eq  i:band f:freq f:gain_db f:q                                   */
 #define MAPA_OSC_FX_EQ      "/mapa/fx/eq"
+/* [v2] /mapa/transport  i:rev i:state h:t_master_us h:pos_us i:fade_ms
+ *   État de transport, répété par le maître jusqu'à l'accusé (rev dans
+ *   /mapa/voices). PLAY : la pièce est à pos_us à t_master_us (0 = maintenant).
+ *   PAUSE : fondu de fade_ms à partir de t_master_us ; pos_us = position où
+ *   l'horloge se fige, à la FIN du fondu (-1 = celle de l'oiseau). STOP : fondu
+ *   puis retour au début. */
+#define MAPA_OSC_TRANSPORT  "/mapa/transport"
+/* [v2] /mapa/voice/trig  i:rev i:player i:action h:t_master_us f:gain
+ *   Événement de lecteur (pad), répété 3 fois avec le même rev (appliqué une
+ *   fois). t_master_us 0 = immédiat ; gain = multiplicateur (vélocité).      */
+#define MAPA_OSC_VOICE_TRIG "/mapa/voice/trig"
+/* [v2] /mapa/voice/set  i:player f:gain_linear f:speed i:ramp_ms  (speed 0 = inchangée) */
+#define MAPA_OSC_VOICE_SET  "/mapa/voice/set"
 /* /mapa/matrix  f:g0 ... f:gK                                   (mode 2)    */
 #define MAPA_OSC_MATRIX     "/mapa/matrix"
 
@@ -75,8 +98,28 @@ typedef enum {
     MAPA_STATE_IDLE    = 0,
     MAPA_STATE_ARMED   = 1, /* play received, waiting for t_start */
     MAPA_STATE_PLAYING = 2,
-    MAPA_STATE_ERROR   = 3
+    MAPA_STATE_ERROR   = 3,
+    MAPA_STATE_PAUSED  = 4  /* v2 : transport en pause */
 } mapa_state_t;
+
+/* ---- Voix et lecteurs (v2) --------------------------------------------- */
+#define MAPA_VOICES  4 /* voix simultanées par oiseau (provisoire, porte G0) */
+#define MAPA_PLAYERS 8 /* emplacements de lecteurs définis par oiseau        */
+
+typedef enum { MAPA_TRANSPORT_STOP = 0, MAPA_TRANSPORT_PLAY = 1, MAPA_TRANSPORT_PAUSE = 2 } mapa_transport_t;
+
+typedef enum {
+    MAPA_ACT_PRESS   = 0,
+    MAPA_ACT_RELEASE = 1,
+    MAPA_ACT_STOP    = 2,
+    MAPA_ACT_PAUSE   = 3,
+    MAPA_ACT_RESUME  = 4,
+    MAPA_ACT_REWIND  = 5
+} mapa_player_action_t;
+
+/* HTTP : PUT/GET de la partition et des lecteurs (JSON, en-tête X-MAPA-SHA256) */
+#define MAPA_HTTP_SCORE   "/score"
+#define MAPA_HTTP_PLAYERS "/players"
 
 /* ---- Codec (hello i:codec) -------------------------------------------- */
 typedef enum {

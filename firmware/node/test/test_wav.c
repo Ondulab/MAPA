@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void check(const char *dir, const char *name, int ch, int rate, int bits, int fmt, unsigned frames)
@@ -26,6 +27,10 @@ static void check(const char *dir, const char *name, int ch, int rate, int bits,
     wav_decode(&w, raw, 1, out);
     assert(fabsf(out[0] - 0.5f) < 1e-3f);
     assert(fabsf(out[1] - (ch == 1 ? 0.5f : -0.25f)) < 1e-3f);
+    int16_t i16[2];
+    wav_decode_i16(&w, raw, 1, i16);
+    assert(abs(i16[0] - 16384) <= 1);
+    assert(abs(i16[1] - (ch == 1 ? 16384 : -8192)) <= 1);
     fclose(f);
 }
 

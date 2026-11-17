@@ -32,7 +32,7 @@ esp_err_t sdcard_mount(void)
 
     esp_vfs_fat_sdmmc_mount_config_t mcfg = {
         .format_if_mount_failed = false,
-        .max_files = 6,
+        .max_files = 10, /* 4 voix + transferts, partition, mapa.cfg */
         .allocation_unit_size = 16 * 1024,
     };
     esp_err_t err = esp_vfs_fat_sdmmc_mount(SDCARD_BASE, &host, &slot, &mcfg, &s_card);

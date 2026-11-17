@@ -104,6 +104,35 @@ void wav_decode(const wav_info_t *w, const uint8_t *src, size_t frames, float *d
     }
 }
 
+static int16_t to_i16(float v)
+{
+    v *= 32768.0f;
+    if (v > 32767.0f)
+        return 32767;
+    if (v < -32768.0f)
+        return -32768;
+    return (int16_t)(v < 0 ? v - 0.5f : v + 0.5f);
+}
+
+void wav_decode_i16(const wav_info_t *w, const uint8_t *src, size_t frames, int16_t *dst)
+{
+    const size_t bps = w->bits / 8u;
+    for (size_t i = 0; i < frames; ++i) {
+        const uint8_t *fr = src + i * w->block_align;
+        if (w->format == 1 && w->bits == 16) { /* chemin direct, sans flottant */
+            const int16_t l = (int16_t)(fr[0] | (fr[1] << 8));
+            const int16_t r = w->channels >= 2 ? (int16_t)(fr[2] | (fr[3] << 8)) : l;
+            dst[2 * i] = l;
+            dst[2 * i + 1] = r;
+            continue;
+        }
+        const float l = sample_at(w, fr);
+        const float r = w->channels >= 2 ? sample_at(w, fr + bps) : l;
+        dst[2 * i] = to_i16(l);
+        dst[2 * i + 1] = to_i16(r);
+    }
+}
+
 const char *wav_strerror(int err)
 {
     switch (err) {

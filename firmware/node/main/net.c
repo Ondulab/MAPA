@@ -158,7 +158,7 @@ static void send_master(const uint8_t *buf, int len)
 
 static void send_hello(void)
 {
-    uint8_t buf[320];
+    uint8_t buf[384];
     int rssi = 0;
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
@@ -169,11 +169,12 @@ static void send_hello(void)
         const esp_app_desc_t *d = esp_app_get_description();
         snprintf(fw, sizeof fw, "%s · %.6s %.5s", d->version, d->date, d->time);
     }
-    int len = mapa_osc_build(buf, sizeof buf, MAPA_OSC_HELLO, "ssssiiiihisiiiii", g_cfg.mac,
+    int len = mapa_osc_build(buf, sizeof buf, MAPA_OSC_HELLO, "ssssiiiihisiiiiiii", g_cfg.mac,
                              fw, g_cfg.name, g_cfg.color, rssi, 0,
                              sdcard_free_mb(), (int)audio_state(), (int64_t)clock_sync_global_offset_us(),
                              (int)clock_sync_global_rtt_us(), sdcard_default_file(), (int)s_codec_for_hello,
-                             psram_kb, MAPA_PROTOCOL_VERSION, MAPA_FX_PROTOCOL_VERSION, audio_fx_capabilities());
+                             psram_kb, MAPA_PROTOCOL_VERSION, MAPA_FX_PROTOCOL_VERSION, audio_fx_capabilities(),
+                             audio_voices(), MAPA_PORT_HTTP);
     if (net_master_online()) {
         send_master(buf, len);
         return;
@@ -186,6 +187,30 @@ static void send_hello(void)
     struct sockaddr_in bc = {.sin_family = AF_INET, .sin_port = htons(MAPA_PORT_MASTER_CTRL)};
     bc.sin_addr.s_addr = ip.ip.addr | ~ip.netmask.addr;
     send_to(&bc, buf, len);
+}
+
+/* État des voix et du transport (v2), 10 Hz : sert d'accusé au maître. */
+static void send_voices(void)
+{
+    pb_status_t st;
+    audio_status(&st);
+    mapa_osc_arg_t args[7 + 2 * MAPA_PLAYERS];
+    int n = 0;
+    args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.transport_rev};
+    args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.trig_rev};
+    args[n++] = (mapa_osc_arg_t){.type = 's', .v.s = st.score_sha};
+    args[n++] = (mapa_osc_arg_t){.type = 'h', .v.h = st.piece_pos_us};
+    args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.hold};
+    args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.free_voices};
+    args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = (int32_t)st.refused};
+    for (int p = 0; p < MAPA_PLAYERS; ++p) {
+        args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.player_state[p]};
+        args[n++] = (mapa_osc_arg_t){.type = 'h', .v.h = st.player_pos[p]};
+    }
+    uint8_t buf[512];
+    const int len = mapa_osc_build_argv(buf, sizeof buf, MAPA_OSC_VOICES, args, n);
+    if (len > 0)
+        send_master(buf, len);
 }
 
 static void handle(const uint8_t *data, int len, const struct sockaddr_in *src, int64_t t4)
@@ -220,6 +245,39 @@ static void handle(const uint8_t *data, int len, const struct sockaddr_in *src, 
         int32_t revision;
         if (!mapa_fx_decode(&m, &revision, &config) || !audio_set_fx(&config, revision))
             ESP_LOGW(TAG, "réglages d'effets invalides ou indisponibles, ignorés");
+        return;
+    }
+    if (strcmp(a, MAPA_OSC_TRANSPORT) == 0 && m.argc >= 5) {
+        pb_cmd_t c = {.kind = PB_CMD_TRANSPORT, .rev = mapa_osc_get_i32(&m, 0, 0),
+                      .state = mapa_osc_get_i32(&m, 1, 0), .t_master = mapa_osc_get_i64(&m, 2, 0),
+                      .pos_us = mapa_osc_get_i64(&m, 3, 0), .fade_ms = mapa_osc_get_i32(&m, 4, 0)};
+        if (c.state < MAPA_TRANSPORT_STOP || c.state > MAPA_TRANSPORT_PAUSE || c.rev <= 0 || c.fade_ms < 0 ||
+            c.fade_ms > 60000)
+            ESP_LOGW(TAG, "transport invalide, ignoré");
+        else if (!audio_post(&c))
+            ESP_LOGE(TAG, "file de commandes pleine : transport perdu (le maître le répète)");
+        return;
+    }
+    if (strcmp(a, MAPA_OSC_VOICE_TRIG) == 0 && m.argc >= 5) {
+        pb_cmd_t c = {.kind = PB_CMD_TRIG, .rev = mapa_osc_get_i32(&m, 0, 0),
+                      .player = mapa_osc_get_i32(&m, 1, -1), .action = mapa_osc_get_i32(&m, 2, -1),
+                      .t_master = mapa_osc_get_i64(&m, 3, 0), .gain = mapa_osc_get_f32(&m, 4, 1.0f)};
+        if (c.player < 0 || c.player >= MAPA_PLAYERS || c.action < MAPA_ACT_PRESS || c.action > MAPA_ACT_REWIND ||
+            !(c.gain >= 0.0f && c.gain <= 4.0f))
+            ESP_LOGW(TAG, "déclenchement invalide, ignoré");
+        else
+            audio_post(&c);
+        return;
+    }
+    if (strcmp(a, MAPA_OSC_VOICE_SET) == 0 && m.argc >= 4) {
+        pb_cmd_t c = {.kind = PB_CMD_SET, .player = mapa_osc_get_i32(&m, 0, -1),
+                      .gain = mapa_osc_get_f32(&m, 1, 1.0f), .speed = mapa_osc_get_f32(&m, 2, 0.0f),
+                      .ramp_ms = mapa_osc_get_i32(&m, 3, 20)};
+        if (c.player < 0 || c.player >= MAPA_PLAYERS || !(c.gain >= 0.0f && c.gain <= 4.0f) ||
+            !(c.speed == 0.0f || (c.speed >= 0.25f && c.speed <= 2.0f)))
+            ESP_LOGW(TAG, "réglage de lecteur invalide, ignoré");
+        else
+            audio_post(&c);
         return;
     }
     if (strcmp(a, MAPA_OSC_PLAY) == 0) {
@@ -259,7 +317,8 @@ static void net_task(void *arg)
         ESP_LOGE(TAG, "bind UDP %d impossible", MAPA_PORT_NODE_CTRL);
 
     uint8_t buf[1500];
-    int64_t next_hello = 0, next_sync = 0, next_meter = 0, next_stats = 0, next_retry = 0, next_fx = 0;
+    int64_t next_hello = 0, next_sync = 0, next_meter = 0, next_stats = 0, next_retry = 0, next_fx = 0,
+            next_voices = 0;
     for (;;) {
         struct sockaddr_in src;
         socklen_t sl = sizeof src;
@@ -302,6 +361,10 @@ static void net_task(void *arg)
             uint8_t packet[64];
             send_master(packet, mapa_osc_build(packet, sizeof packet, MAPA_OSC_FX_STATE, "ifi",
                         revision, (double)gain, (int32_t)render_us));
+        }
+        if (net_master_online() && now >= next_voices) {
+            next_voices = now + 100000;
+            send_voices();
         }
         if (now >= next_stats) {
             next_stats = now + 10000000;

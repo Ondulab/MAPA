@@ -63,6 +63,7 @@ typedef struct {
     bool loop;          /* boucle sans fin sur [in, in+len) (compatibilité v1)   */
     float speed, gain;  /* gain linéaire                                         */
     uint32_t fade_in_ms, fade_out_ms;
+    uint8_t curve_in, curve_out; /* voice_curve_t */
 } pb_clip_t;
 
 typedef struct {
@@ -176,6 +177,7 @@ typedef struct {
     int64_t start_t_master;/* lecteur synchronisé : date maître, 0 = dès que prêt */
     float gain, speed;
     uint32_t fade_in, fade_out;
+    uint8_t curve_in, curve_out;
     bool paused_by_transport;
 } pb_voice_t;
 

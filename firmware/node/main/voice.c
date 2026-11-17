@@ -1,5 +1,6 @@
 #include "voice.h"
 
+#include <math.h>
 #include <string.h>
 
 #define CHUNK 128 /* trames par lecture du producteur (2 × 512 o sur la pile) */
@@ -160,6 +161,19 @@ int voice_stream_fill(voice_stream_t *s, voice_ring_t *r, voice_read_fn read, vo
 }
 
 /* ---- Consommateur ------------------------------------------------------- */
+float voice_curve(int curve, float x)
+{
+    if (x <= 0.0f)
+        return 0.0f;
+    if (x >= 1.0f)
+        return 1.0f;
+    switch (curve) {
+    case VOICE_CURVE_POWER: return sinf(x * 1.57079632679f);
+    case VOICE_CURVE_S: return 0.5f - 0.5f * cosf(x * 3.14159265359f);
+    default: return x;
+    }
+}
+
 void voice_init(voice_t *v, voice_ring_t *ring)
 {
     memset(v, 0, sizeof *v);
@@ -286,11 +300,11 @@ int voice_render(voice_t *v, float *mix, int n, double sync_ratio)
 
         float g = v->gain * v->env;
         if (v->fade_in && v->rendered < v->fade_in)
-            g *= (float)v->rendered / (float)v->fade_in;
+            g *= voice_curve(v->curve_in, (float)v->rendered / (float)v->fade_in);
         if (v->fade_out && v->total != UINT64_MAX) {
             const double remaining = ((double)(v->total - v->pos) - v->frac) / step;
             if (remaining < (double)v->fade_out)
-                g *= remaining > 0 ? (float)(remaining / (double)v->fade_out) : 0.0f;
+                g *= voice_curve(v->curve_out, remaining > 0 ? (float)(remaining / (double)v->fade_out) : 0.0f);
         }
         mix[2 * i] += l * g;
         mix[2 * i + 1] += rr * g;

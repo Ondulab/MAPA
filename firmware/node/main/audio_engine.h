@@ -1,16 +1,16 @@
 /*
- * Moteur audio du nœud (mode 1 : lecture SD synchronisée).
+ * Moteur audio du nœud (firmware 0.3 : voix multiples, lecteurs, partition).
  *
- * - Tâche `audio_out` (cœur 1, priorité max) : rend des blocs de 5 ms,
- *   applique gain (rampe), bip d'identification, vumètre, et écrit en I2S.
- * - Tâche `sd_reader` : ouvre le WAV, remplit un anneau (PSRAM si dispo).
+ * - Tâche `audio_out` (cœur 1, priorité max) : rend des blocs de 5 ms. Le
+ *   mélange des voix vient de playback.c (portable, testé sur le Mac) ; ici
+ *   s'ajoutent effets, gain (rampe), bip d'identification, vumètre, I2S.
+ * - Tâche `sd_reader` : ouvre les WAV demandés par les voix et remplit leurs
+ *   anneaux (PSRAM).
  *
  * Synchro : chaque trame écrite en I2S a une date de sortie connue grâce au
- * callback DMA `on_sent` (horodatage esp_timer). Le démarrage se fait à
- * l'échantillon près sur t_start (temps maître), puis une boucle fermée
- * compare la position lue à la position attendue et ajuste en continu la
- * vitesse de lecture (rééchantillonnage linéaire, ±500 ppm max, régulateur PI) :
- * aucun échantillon supprimé, donc aucun clic. Saut franc seulement au-delà
+ * callback DMA `on_sent` (horodatage esp_timer) ; playback.c compare son
+ * horloge de pièce au temps maître et ajuste en continu la vitesse de lecture
+ * (±500 ppm, régulateur PI), sans supprimer d'échantillon. Saut franc au-delà
  * de 20 ms (coupure, rattrapage).
  */
 #pragma once
@@ -19,17 +19,28 @@
 #include <stdint.h>
 
 #include "esp_err.h"
-#include "mapa_protocol.h"
 #include "mapa_fx.h"
+#include "mapa_protocol.h"
+#include "playback.h"
 
 esp_err_t audio_engine_start(mapa_codec_t codec);
 
-/* file "" = fichier par défaut de la SD. t_start_master en us (temps maître). */
+/* Compatibilité v1 : un fichier ("" = défaut de la SD) joué comme une
+ * partition à un clip ; t_start_master en us (temps maître). */
 void audio_play(const char *file, int64_t t_start_master, int64_t pos_smp, bool loop);
 /* t_master 0 = maintenant. */
 void audio_stop(int64_t t_master, int fade_ms);
 void audio_set_gain(float gain, int ramp_ms);
 void audio_identify(int duration_ms);
+
+/* v2 : commandes (transport, lecteurs), état, partition, lecteurs. */
+bool audio_post(const pb_cmd_t *cmd);
+void audio_status(pb_status_t *out);
+pb_score_t *audio_score_acquire(void);
+void audio_score_submit(pb_score_t *score);
+void audio_score_release(pb_score_t *score);
+void audio_players_submit(const pb_player_def_t defs[PB_PLAYERS]);
+int audio_voices(void);
 
 mapa_state_t audio_state(void);
 /* Niveau depuis le dernier appel (puis remise à zéro). */

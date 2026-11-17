@@ -1,4 +1,4 @@
-# MAPA — protocole v1
+# MAPA — protocole v2
 
 Source de vérité des constantes : [`mapa_protocol.h`](mapa_protocol.h). Codec OSC partagé firmware/app : [`mapa_osc.c`](mapa_osc.c) (types `i` `h` `f` `s`, pas de bundles). Le même codec est réimplémenté en Python dans [`tools/mapa_cli.py`](../tools/mapa_cli.py).
 
@@ -126,6 +126,24 @@ WPA2 `MAPA-xxxx` (xxxx = quatre derniers hexas de la MAC, mot de passe `acousmon
 régler normalement. Il retente son réseau toutes les 30 s et ferme le point d'accès dès qu'il le retrouve.
 
 Depuis 0.2.2, les commandes expérimentales `/mapa/diag` ont été retirées. `/mapa/audio/out` reste disponible, notamment le gain analogique +3 dB (registre ES8388 0x20) ; les faders numériques ne sont pas affectés.
+
+## Voix, lecteurs et partition (protocole v2, firmware 0.3.0)
+
+Détail et raisons : [`docs/SPEC_0.3.md`](../docs/SPEC_0.3.md). L'oiseau a `voices` voix (hello, index 16 ; 4 en 0.3.0) et 8 emplacements de lecteurs. Le hello v2 ajoute `i:voices i:http_port` (index 16 et 17) ; un nœud v1 ne les envoie pas (lus à 0).
+
+| Adresse | Arguments | Effet |
+|---|---|---|
+| `/mapa/transport` | `i:rev i:state h:t_master_us h:pos_us i:fade_ms` | État de transport de la pièce : 0 STOP, 1 PLAY, 2 PAUSE. Appliqué si `rev` est plus grand que le dernier reçu ; le maître le répète tant que `/mapa/voices` ne le confirme pas. PLAY : la pièce est à `pos_us` à `t_master_us` (passé = rattrapage, 0 = maintenant). PAUSE : fondu de `fade_ms` (10 ms si 0) à partir de `t_master_us` ; l'horloge de pièce se fige **à la fin du fondu**, et `pos_us` est cette position de gel (-1 = celle de l'oiseau ; écart > 20 ms = déplacement). STOP : fondu puis retour au début, lecteurs arrêtés, queues d'effets éteintes. |
+| `/mapa/voice/trig` | `i:rev i:player i:action h:t_master_us f:gain` | Événement de lecteur, répété 3 fois avec le même `rev` (appliqué une fois). Actions : 0 appui, 1 relâchement, 2 arrêt, 3 pause, 4 reprise, 5 retour au début. `t_master_us` 0 = départ immédiat, sinon départ synchronisé à cette date. `gain` = vélocité (1 = nominal). |
+| `/mapa/voice/set` | `i:player f:gain f:speed i:ramp_ms` | Gain linéaire et vitesse (0,25 à 2 ; 0 = inchangée) d'un lecteur, par rampe. |
+
+Nœud → maître, 10 Hz : `/mapa/voices i:transport_rev i:trig_rev s:score_sha h:piece_pos_us i:hold i:free_voices i:refused` puis, pour chacun des 8 lecteurs, `i:state h:pos_frames` (0 arrêté, 1 chargement, 2 lecture, 3 pause). `hold` = indice du point d'arrêt atteint (-1 sinon) : la pièce est alors en pause à ce point, GO = PLAY avec un `rev` neuf. État du hello : 4 = PAUSED.
+
+HTTP : `PUT /score` et `PUT /players` (JSON `mapa-score` / `mapa-players`, 96 Kio au plus, en-tête `X-MAPA-SHA256` facultatif mais vérifié s'il est présent) → `{"ok":true,"persisted":bool,"sha256":"…"}`. Refus tout ou rien (400 + message), 503 si une partition précédente est encore en cours de mise en place. Les deux documents sont écrits sur la SD (`/mapa/score.json`, `/mapa/players.json`, installation atomique) et rechargés au démarrage : un oiseau redémarré sans maître retrouve sa partition et ses lecteurs. `GET /score` → `{"sha256","clips","voices"}`.
+
+Partition : l'oiseau attribue lui-même ses voix. Le maître garantit qu'au plus `voices_reserved` clips sonnent ensemble, en comptant 0,4 s de préparation avant chaque clip ; les lecteurs n'utilisent que les voix restantes (refus compté sinon). Clips identiques (même identifiant, fichier, position, entrée, longueur, vitesse) conservés lors d'un remplacement : seuls gain et fondu de sortie changent.
+
+Compatibilité : `/mapa/play` devient une partition à un clip (fichier ou défaut de la SD, boucle) suivie d'un PLAY ; `/mapa/stop` un STOP. Les fichiers d'une autre fréquence que 48 kHz sont lus à vitesse compensée (la sortie reste à 48 kHz) ; l'app les convertit à l'import.
 
 ## Flux audio, mode 3 (réservé)
 

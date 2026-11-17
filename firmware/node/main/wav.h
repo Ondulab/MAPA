@@ -27,4 +27,6 @@ int wav_parse(FILE *f, wav_info_t *out);
 /* Décode `frames` trames de `src` vers `dst` (float stéréo entrelacé, ±1). */
 void wav_decode(const wav_info_t *w, const uint8_t *src, size_t frames, float *dst);
 
+/* Idem vers int16 stéréo entrelacé (mono dupliqué, 24/32 bits arrondis, float saturé). */
+void wav_decode_i16(const wav_info_t *w, const uint8_t *src, size_t frames, int16_t *dst);
 const char *wav_strerror(int err);

@@ -82,5 +82,11 @@ cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_vo
 echo "== moteur multi-voix (plan 0.3)"
 cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_playback.c" \
     "$ROOT/firmware/node/main/playback.c" "$ROOT/firmware/node/main/voice.c" -lm -o "$OUT/playback"
+echo "== partitions et lecteurs (JSON)"
+CJSON="${IDF_PATH:-$HOME/esp/esp-idf}/components/json/cJSON"
+cc -std=c11 -w -fsanitize=address,undefined -g -c "$CJSON/cJSON.c" -o "$OUT/cjson.o"
+cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" -I"$CJSON" "$ROOT/firmware/node/test/test_score_json.c" \
+    "$ROOT/firmware/node/main/score_json.c" "$OUT/cjson.o" -lm -o "$OUT/score_json"
+"$OUT/score_json"
 "$OUT/playback"
 echo "Tous les tests passent (USB, effets, voix et moteur multi-voix inclus)."

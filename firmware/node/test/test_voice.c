@@ -324,8 +324,20 @@ static void test_fades_gain_underrun(void)
     assert(play(&v, &s, &short_file, mix, 2000, 1.0) == 300 && s.error && v.state == VOICE_FINISHED);
 }
 
+static void test_curves(void)
+{
+    for (int c = 0; c <= 2; ++c) {
+        assert(voice_curve(c, 0.0f) == 0.0f && voice_curve(c, 1.0f) == 1.0f);
+        for (int k = 1; k < 100; ++k)
+            assert(voice_curve(c, k / 100.0f) > voice_curve(c, (k - 1) / 100.0f));
+    }
+    assert(fabsf(voice_curve(VOICE_CURVE_POWER, 0.5f) - 0.7071f) < 1e-3f); /* égale puissance */
+    assert(fabsf(voice_curve(VOICE_CURVE_S, 0.5f) - 0.5f) < 1e-6f);
+}
+
 int main(void)
 {
+    test_curves();
     test_ring_and_plain_stream();
     test_loop_without_xfade();
     test_loop_seek();

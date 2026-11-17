@@ -15,10 +15,22 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
 #include "freertos/task.h"
+#include "mapa_protocol.h"
+#include "score_store.h"
 #include "sdcard.h"
 #include "wav.h"
+
+/*
+ * Moteur audio de l'oiseau (firmware 0.3) : la logique de lecture (voix,
+ * lecteurs, partition, transport, asservissement) est dans playback.c,
+ * portable et testée sur le Mac. Ici : I2S et horodatage DMA, lecture SD
+ * pour les voix, effets, gain, identification, vumètre.
+ */
+
+_Static_assert(PB_VOICES == MAPA_VOICES, "voix : playback.h et mapa_protocol.h");
+_Static_assert(PB_PLAYERS == MAPA_PLAYERS, "lecteurs : playback.h et mapa_protocol.h");
+_Static_assert(PB_RATE == 48000, "sortie fixe à 48 kHz");
 
 static const char *TAG = "audio";
 static portMUX_TYPE s_fx_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -47,20 +59,12 @@ static mapa_audio_fx_t s_fx; /* static: keep the audio task stack small */
  * codec à 128 fs (registres 0x3C/0x3D = 0x84, rapport MCLK/LRCK détecté). */
 #define BYTES_PER_FRAME  8       /* I2S 32 bits stéréo                         */
 #define MCLK_MULTIPLE    I2S_MCLK_MULTIPLE_128
-#define DEFAULT_RATE     48000
-#define PREROLL_US       150000  /* marge d'ouverture/pré-chargement           */
-#define HARD_ERR_US      20000   /* au-delà : saut franc (coupure, rattrapage)  */
-/* Asservissement de la vitesse de lecture (rééchantillonnage fractionnaire) :
- * ratio = 1 - (KP * écart + intégrale), écart en trames. Constante de temps
- * ~5 s, l'intégrale apprend la dérive d'horloge (gardée d'une lecture à l'autre). */
-#define RATE_KP          4e-6
-#define RATE_KI          1e-9
-#define RATE_MAX         500e-6  /* ±500 ppm : inaudible (< 0,001 demi-ton)    */
-#define ERR_SMOOTH       0.1     /* lissage de l'écart mesuré, par bloc        */
-#define RING_FRAMES_PSRAM (48000 * 2) /* 2 s stéréo float = 768 Ko           */
-#define RING_FRAMES_IRAM  6144        /* repli sans PSRAM : 128 ms (48 Ko)   */
-#define READ_CHUNK_FRAMES 2048
-#define PREFILL_FRAMES    16384
+#define DEFAULT_RATE     PB_RATE /* sortie fixe ; les fichiers sont convertis à l'import */
+#define RING_FRAMES_PSRAM 48000  /* 1 s int16 stéréo = 192 Ko par voix        */
+#define RING_FRAMES_IRAM  2048   /* repli sans PSRAM : 43 ms par voix          */
+#define SCORE_CLIPS       128    /* clips par partition (deux tampons)         */
+#define IO_BUF            4096   /* octets lus d'un coup par fichier ouvert    */
+#define TAIL_CUT_FRAMES   2400   /* après STOP : extinction des queues d'effets */
 #define BEEP_AMPLITUDE    0.2f
 
 /* ---- I2S + horodatage DMA ---------------------------------------------- */
@@ -176,78 +180,132 @@ static esp_err_t i2s_setup(mapa_codec_t codec)
     return ESP_OK;
 }
 
-/* ---- Anneau SD -> audio (mono-producteur / mono-consommateur) ------------ */
-typedef struct {
-    float *buf; /* stéréo entrelacé */
-    uint32_t cap;
-    volatile uint32_t wr, rd; /* compteurs de trames (croissants) */
-    volatile uint32_t gen;
-    volatile bool eof;
-} ring_t;
-
-static ring_t s_ring;
-static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
-
-static uint32_t ring_used(void) { return s_ring.wr - s_ring.rd; }
-
-static void ring_reset(uint32_t gen)
+/* ======================================================================== */
+/* Moteur de lecture                                                        */
+/* ======================================================================== */
+static pb_t *s_pb;
+static portMUX_TYPE s_pb_mux = portMUX_INITIALIZER_UNLOCKED;
+static void pb_lock_fn(void *c)
 {
-    portENTER_CRITICAL(&s_ring_mux);
-    s_ring.gen = gen;
-    s_ring.wr = s_ring.rd = 0;
-    s_ring.eof = false;
-    portEXIT_CRITICAL(&s_ring_mux);
+    (void)c;
+    portENTER_CRITICAL(&s_pb_mux);
+}
+static void pb_unlock_fn(void *c)
+{
+    (void)c;
+    portEXIT_CRITICAL(&s_pb_mux);
 }
 
-/* Lit (dst != NULL) ou saute (dst == NULL) jusqu'à n trames de la génération gen. */
-static uint32_t ring_take(uint32_t gen, float *dst, uint32_t n)
+/* ---- E/S : WAV sur la SD, read() avec un tampon par fichier ouvert ------
+ * (un fread de newlib serait découpé par son petit tampon, et en mode non
+ * tamponné il lit octet par octet). Appelées par la seule tâche sd_reader. */
+typedef struct {
+    FILE *f;
+    wav_info_t w;
+    uint8_t *buf;
+    uint32_t buf_frame, buf_frames; /* trames décodables dans buf */
+    uint32_t file_frame;            /* position du descripteur (trames), UINT32_MAX = inconnue */
+} sd_file_t;
+
+static sd_file_t s_files[PB_VOICES];
+
+static void *io_open(void *ctx, const char *name, uint32_t *frames, uint32_t *rate)
 {
-    if (s_ring.gen != gen)
-        return 0;
-    uint32_t avail = ring_used();
-    if (n > avail)
-        n = avail;
-    if (dst) {
-        uint32_t idx = s_ring.rd % s_ring.cap;
-        uint32_t first = s_ring.cap - idx < n ? s_ring.cap - idx : n;
-        memcpy(dst, s_ring.buf + 2 * idx, first * 2 * sizeof(float));
-        if (n > first)
-            memcpy(dst + 2 * first, s_ring.buf, (n - first) * 2 * sizeof(float));
+    (void)ctx;
+    if (!sdcard_mounted())
+        return NULL;
+    if (strcmp(name, PB_DEFAULT_FILE) == 0)
+        name = sdcard_default_file();
+    if (!name[0] || !sdcard_valid_name(name))
+        return NULL;
+    sd_file_t *h = NULL;
+    for (int i = 0; i < PB_VOICES && !h; ++i)
+        if (!s_files[i].f && s_files[i].buf)
+            h = &s_files[i];
+    if (!h) {
+        ESP_LOGE(TAG, "%s : plus de descripteur libre", name);
+        return NULL;
     }
-    portENTER_CRITICAL(&s_ring_mux);
-    if (s_ring.gen == gen)
-        s_ring.rd += n;
-    else
-        n = 0;
-    portEXIT_CRITICAL(&s_ring_mux);
-    return n;
+    char path[128];
+    snprintf(path, sizeof path, SDCARD_BASE "/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        ESP_LOGW(TAG, "%s : introuvable sur la SD", name);
+        return NULL;
+    }
+    wav_info_t w;
+    const int r = wav_parse(f, &w); /* en-tête via FILE ; données via read() */
+    if (r != 0 || w.block_align == 0 || w.block_align > IO_BUF) {
+        ESP_LOGW(TAG, "%s : %s", name, wav_strerror(r));
+        fclose(f);
+        return NULL;
+    }
+    if (w.sample_rate != PB_RATE)
+        ESP_LOGW(TAG, "%s : %u Hz, lu à vitesse compensée (convertir en 48 kHz)", name, (unsigned)w.sample_rate);
+    h->f = f;
+    h->w = w;
+    h->buf_frames = 0;
+    h->file_frame = UINT32_MAX;
+    *frames = w.frames;
+    *rate = w.sample_rate;
+    return h;
 }
 
-/* ---- Contrôle de lecture (partagé net / lecteur / audio) ----------------- */
-typedef struct {
-    mapa_state_t state;
-    uint32_t gen;        /* génération publiée par le lecteur                */
-    uint32_t req_gen;    /* dernière demande de lecture (0 = annulée)        */
-    int64_t t_anchor_master; /* date maître de la première trame lue         */
-    uint32_t rate;
-    bool stop_pending;
-    int64_t t_stop_master;
-    uint32_t fade_frames;
-} ctl_t;
+static int io_read(void *hv, uint32_t frame, int n, int16_t *dst)
+{
+    sd_file_t *h = hv;
+    const uint32_t ba = h->w.block_align;
+    int done = 0;
+    while (done < n) {
+        const uint32_t fr = frame + (uint32_t)done;
+        if (fr >= h->w.frames)
+            break;
+        if (fr < h->buf_frame || fr >= h->buf_frame + h->buf_frames) {
+            uint32_t want = IO_BUF / ba;
+            if (want > h->w.frames - fr)
+                want = h->w.frames - fr;
+            if (h->file_frame != fr &&
+                lseek(fileno(h->f), (off_t)(h->w.data_offset + (uint64_t)fr * ba), SEEK_SET) < 0)
+                break;
+            const ssize_t got = read(fileno(h->f), h->buf, (size_t)want * ba);
+            if (got <= 0) {
+                h->file_frame = UINT32_MAX;
+                h->buf_frames = 0;
+                break;
+            }
+            h->buf_frame = fr;
+            h->buf_frames = (uint32_t)got / ba;
+            h->file_frame = fr + h->buf_frames;
+            if (h->buf_frames == 0)
+                break;
+        }
+        uint32_t k = h->buf_frame + h->buf_frames - fr;
+        if (k > (uint32_t)(n - done))
+            k = (uint32_t)(n - done);
+        wav_decode_i16(&h->w, h->buf + (size_t)(fr - h->buf_frame) * ba, k, dst + 2 * done);
+        done += (int)k;
+    }
+    return done;
+}
 
-static ctl_t s_ctl = {.state = MAPA_STATE_IDLE};
-static portMUX_TYPE s_ctl_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t s_gen_counter;
+static void io_close(void *hv)
+{
+    sd_file_t *h = hv;
+    if (h->f)
+        fclose(h->f);
+    h->f = NULL;
+    h->buf_frames = 0;
+}
 
-typedef struct {
-    char file[96];
-    int64_t t_start;
-    int64_t pos;
-    bool loop;
-    uint32_t gen;
-} open_cmd_t;
-
-static QueueHandle_t s_reader_q;
+static void reader_task(void *arg)
+{
+    (void)arg;
+    const pb_io_t io = {NULL, io_open, io_read, io_close};
+    for (;;) {
+        if (!pb_fill(s_pb, &io))
+            vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
 
 /* ---- Gain, bip, vumètre, stats ------------------------------------------ */
 static portMUX_TYPE s_misc_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -258,161 +316,8 @@ static int64_t s_beep_until_us;
 static int64_t s_ident_start_us;
 static float s_meter_peak, s_meter_sumsq;
 static uint32_t s_meter_n;
-static uint32_t s_sync_corrections, s_sd_underruns;
-static int32_t s_last_err;
-static volatile float s_rate_ppm;
+static volatile int64_t s_load_error_us; /* dernier échec d'ouverture (état ERROR un moment) */
 
-/* ======================================================================== */
-/* Lecteur SD                                                               */
-/* ======================================================================== */
-static void set_error(uint32_t gen)
-{
-    portENTER_CRITICAL(&s_ctl_mux);
-    if (s_ctl.req_gen == gen) {
-        s_ctl.gen = gen;
-        s_ctl.state = MAPA_STATE_ERROR;
-    }
-    portEXIT_CRITICAL(&s_ctl_mux);
-}
-
-/* Lit un morceau du fichier vers l'anneau. Retourne trames écrites, 0 si
- * anneau plein, -1 en fin de fichier. */
-static int fill_once(FILE *f, const wav_info_t *w, uint32_t *file_pos, uint8_t *raw)
-/* Lecture directe par read() sur le descripteur : un fread de newlib serait
- * découpé par son petit tampon, et en mode non tamponné il lit octet par octet. */
-{
-    uint32_t space = s_ring.cap - ring_used();
-    if (space < 256)
-        return 0;
-    uint32_t n = READ_CHUNK_FRAMES;
-    if (n > space)
-        n = space;
-    if (n > w->frames - *file_pos)
-        n = w->frames - *file_pos;
-    if (n == 0)
-        return -1;
-    ssize_t bytes = read(fileno(f), raw, (size_t)n * w->block_align);
-    size_t got = bytes > 0 ? (size_t)bytes / w->block_align : 0;
-    if (got == 0)
-        return -1;
-    uint32_t idx = s_ring.wr % s_ring.cap;
-    uint32_t first = s_ring.cap - idx < got ? s_ring.cap - idx : (uint32_t)got;
-    wav_decode(w, raw, first, s_ring.buf + 2 * idx);
-    if (got > first)
-        wav_decode(w, raw + (size_t)first * w->block_align, got - first, s_ring.buf);
-    __atomic_store_n(&s_ring.wr, s_ring.wr + (uint32_t)got, __ATOMIC_RELEASE);
-    *file_pos += (uint32_t)got;
-    return (int)got;
-}
-
-static void reader_task(void *arg)
-{
-    (void)arg;
-    uint8_t *raw = heap_caps_malloc((size_t)READ_CHUNK_FRAMES * 8, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    configASSERT(raw);
-    FILE *f = NULL;
-    wav_info_t w = {0};
-    uint32_t my_gen = 0, file_pos = 0;
-    bool loop = false;
-
-    for (;;) {
-        open_cmd_t cmd;
-        if (xQueueReceive(s_reader_q, &cmd, f ? 0 : pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (f) {
-                fclose(f);
-                f = NULL;
-            }
-            char path[128];
-            const char *name = cmd.file[0] ? cmd.file : sdcard_default_file();
-            if (!sdcard_mounted() || !name[0]) {
-                ESP_LOGE(TAG, "play : %s", sdcard_mounted() ? "aucun fichier .wav sur la SD" : "pas de SD");
-                set_error(cmd.gen);
-                continue;
-            }
-            snprintf(path, sizeof path, SDCARD_BASE "/%s", name);
-            f = fopen(path, "rb");
-            int r = f ? wav_parse(f, &w) : -1; /* en-tête via FILE ; données via read() (cf. fill_once) */
-            if (r != 0) {
-                ESP_LOGE(TAG, "play %s : %s", name, f ? wav_strerror(r) : "fichier introuvable");
-                if (f)
-                    fclose(f);
-                f = NULL;
-                set_error(cmd.gen);
-                continue;
-            }
-            /* position de départ : si t_start est passé (ou trop proche), on
-             * rattrape la lecture en cours */
-            int64_t lead_us = clock_master_now_us() + PREROLL_US - cmd.t_start;
-            int64_t p0 = cmd.pos + (lead_us > 0 ? lead_us * (int64_t)w.sample_rate / 1000000 : 0);
-            int64_t t_anchor = cmd.t_start + (p0 - cmd.pos) * 1000000 / (int64_t)w.sample_rate;
-            if (!cmd.loop && p0 >= (int64_t)w.frames) {
-                ESP_LOGW(TAG, "play %s : position %lld au-delà de la fin", name, (long long)p0);
-                fclose(f);
-                f = NULL;
-                set_error(cmd.gen);
-                continue;
-            }
-            loop = cmd.loop;
-            file_pos = (uint32_t)(w.frames ? p0 % (int64_t)w.frames : 0);
-            lseek(fileno(f), (off_t)(w.data_offset + (uint64_t)file_pos * w.block_align), SEEK_SET);
-            ring_reset(cmd.gen);
-            my_gen = cmd.gen;
-            uint32_t pre = 0;
-            while (pre < PREFILL_FRAMES && pre < s_ring.cap - 256) {
-                int k = fill_once(f, &w, &file_pos, raw);
-                if (k <= 0) {
-                    if (k < 0 && loop) {
-                        lseek(fileno(f), (off_t)w.data_offset, SEEK_SET);
-                        file_pos = 0;
-                        continue;
-                    }
-                    break;
-                }
-                pre += (uint32_t)k;
-            }
-            portENTER_CRITICAL(&s_ctl_mux);
-            if (s_ctl.req_gen == cmd.gen) {
-                s_ctl.gen = cmd.gen;
-                s_ctl.t_anchor_master = t_anchor;
-                s_ctl.rate = w.sample_rate;
-                s_ctl.stop_pending = false;
-                s_ctl.state = MAPA_STATE_ARMED;
-            }
-            portEXIT_CRITICAL(&s_ctl_mux);
-            ESP_LOGI(TAG, "armé : %s, %u Hz, %u can., %u bits, départ trame %lld, dans %lld ms", name,
-                     (unsigned)w.sample_rate, w.channels, w.bits, (long long)p0,
-                     (long long)((t_anchor - clock_master_now_us()) / 1000));
-            continue;
-        }
-
-        if (!f) {
-            continue;
-        }
-
-        portENTER_CRITICAL(&s_ctl_mux);
-        bool stopped = s_ctl.gen == my_gen && (s_ctl.state == MAPA_STATE_IDLE || s_ctl.state == MAPA_STATE_ERROR);
-        portEXIT_CRITICAL(&s_ctl_mux);
-        if (stopped) {
-            fclose(f);
-            f = NULL;
-            continue;
-        }
-
-        int k = fill_once(f, &w, &file_pos, raw);
-        if (k < 0) {
-            if (loop) {
-                lseek(fileno(f), (off_t)w.data_offset, SEEK_SET);
-                file_pos = 0;
-            } else {
-                s_ring.eof = true;
-                fclose(f);
-                f = NULL;
-            }
-        } else if (k == 0) {
-            vTaskDelay(pdMS_TO_TICKS(5)); /* anneau plein */
-        }
-    }
-}
 
 /* ======================================================================== */
 /* Signal d'identification : arpège montant la-do#-mi (880 / 1109 / 1319 Hz),
@@ -445,8 +350,7 @@ static float ident_sample(int64_t t_rel_us, double *phase, uint32_t rate)
 /* Tâche audio                                                              */
 /* ======================================================================== */
 static int32_t s_out[BLOCK * 2];
-static float s_tmp[BLOCK * 2];             /* sortie avant gain        */
-static float s_src[(BLOCK + 4) * 2];       /* source : [0] = trame précédente */
+static float s_tmp[BLOCK * 2]; /* mélange des voix, avant effets et gain */
 
 /* float ±1 -> 24 bits signés cadrés à gauche dans 32 bits (format I2S) */
 static inline int32_t to_i32(float v)
@@ -460,26 +364,16 @@ static inline int32_t to_i32(float v)
 }
 
 
-static void set_state_if_gen(uint32_t gen, mapa_state_t st)
-{
-    portENTER_CRITICAL(&s_ctl_mux);
-    if (s_ctl.gen == gen)
-        s_ctl.state = st;
-    portEXIT_CRITICAL(&s_ctl_mux);
-}
-
 static void audio_task(void *arg)
 {
     (void)arg;
-    int64_t consumed = 0;        /* trames lues depuis l'ancre             */
-    double frac = 1.0;           /* position de lecture dans s_src, en trames */
-    float hist_l = 0.0f, hist_r = 0.0f; /* dernière trame lue (s_src[0])   */
-    double err_f = 0.0, integ = 0.0;
     float gain = 0.0f, gain_inc = 0.0f, gain_target = 0.0f;
     uint32_t gain_steps = 0;
-    float fade = 1.0f, fade_inc = 0.0f;
-    bool fading = false;
     double beep_phase = 0.0;
+    float tail = 1.0f;     /* extinction des queues d'effets après STOP */
+    bool tail_cut = false;
+    int prev_transport = PB_STOP;
+    uint32_t seen_load_errors = 0;
 
     i2s_start(s_rate, false);
     mapa_audio_fx_init(&s_fx, (float)s_rate, &s_fx_config);
@@ -493,20 +387,8 @@ static void audio_task(void *arg)
         fx_config = s_fx_config;
         fx_revision = s_fx_revision;
         portEXIT_CRITICAL(&s_fx_mux);
-        if (s_fx.rate != (float)s_rate) {
-            mapa_audio_fx_init(&s_fx, (float)s_rate, &fx_config);
-            mapa_audio_fx_delay_buffer(&s_fx, s_delay_buffer, DELAY_FRAMES);
-            mapa_audio_fx_reverb_buffer(&s_fx, s_reverb_buffer, MAPA_REVERB_SAMPLES);
-        }
         mapa_audio_fx_set(&s_fx, &fx_config);
-        const int64_t t0 = frame_time_local(s_written);
-        const int64_t theta = clock_sync_global_offset_us();
-        const int64_t t0m = t0 + theta;
-
-        ctl_t c;
-        portENTER_CRITICAL(&s_ctl_mux);
-        c = s_ctl;
-        portEXIT_CRITICAL(&s_ctl_mux);
+        const int64_t t0m = frame_time_local(s_written) + clock_sync_global_offset_us();
 
         portENTER_CRITICAL(&s_misc_mux);
         if (s_gain_changed) {
@@ -520,113 +402,22 @@ static void audio_task(void *arg)
         portEXIT_CRITICAL(&s_misc_mux);
 
         memset(s_tmp, 0, sizeof s_tmp);
-        int start = BLOCK;  /* première trame audible du bloc */
-        double ratio = 1.0; /* trames source consommées par trame de sortie */
-
-        if (c.state == MAPA_STATE_ARMED) {
-            if (c.rate != s_rate) {
-                /* changement de fréquence : reconfigure l'I2S (timing réinitialisé) */
-                i2s_start(c.rate, true);
-                continue;
-            }
-            int64_t j = ((c.t_anchor_master - t0m) * (int64_t)s_rate) / 1000000;
-            if (j < BLOCK) {
-                consumed = 0;
-                if (j < 0) { /* en retard : rattrape */
-                    consumed = ring_take(c.gen, NULL, (uint32_t)(-j));
-                    j = 0;
-                }
-                start = (int)j;
-                frac = 1.0; /* la trame source suivante (s_src[1]) sort en premier */
-                hist_l = hist_r = 0.0f;
-                mapa_audio_fx_clear(&s_fx);
-                err_f = 0.0;
-                fading = false;
-                fade = 1.0f;
-                set_state_if_gen(c.gen, MAPA_STATE_PLAYING);
-                c.state = MAPA_STATE_PLAYING;
-                ESP_LOGI(TAG, "départ : trame %d du bloc, offset maître %lld us, vitesse %+.1f ppm", start,
-                         (long long)theta, -integ * 1e6);
-            }
-        } else if (c.state == MAPA_STATE_PLAYING) {
-            start = 0;
-            /* position source de la première trame de sortie du bloc vs position attendue */
-            const double playpos = (double)(consumed - 1) + frac;
-            const double expected = (double)(t0m - c.t_anchor_master) * (double)s_rate / 1e6;
-            const double err = playpos - expected; /* >0 : en avance, <0 : en retard */
-            const double hard = (double)HARD_ERR_US * (double)s_rate / 1e6;
-            s_last_err = (int32_t)err;
-            if (err < -hard) {
-                consumed += ring_take(c.gen, NULL, (uint32_t)(-err));
-                err_f = 0.0;
-                s_sync_corrections++;
-            } else if (err > hard) {
-                start = err > BLOCK ? BLOCK : (int)err; /* silence le temps de se recaler */
-                err_f = 0.0;
-                s_sync_corrections++;
-            } else {
-                err_f += ERR_SMOOTH * (err - err_f);
-                integ += RATE_KI * err_f;
-                if (integ > RATE_MAX)
-                    integ = RATE_MAX;
-                if (integ < -RATE_MAX)
-                    integ = -RATE_MAX;
-                double corr = RATE_KP * err_f + integ;
-                if (corr > RATE_MAX)
-                    corr = RATE_MAX;
-                if (corr < -RATE_MAX)
-                    corr = -RATE_MAX;
-                ratio = 1.0 - corr; /* en avance : on ralentit */
-            }
-            s_rate_ppm = (float)((ratio - 1.0) * 1e6);
-            if (c.stop_pending && !fading && (c.t_stop_master == 0 || t0m >= c.t_stop_master)) {
-                fading = true;
-                fade_inc = 1.0f / (float)(c.fade_frames ? c.fade_frames : 1);
-            }
-        } else {
-            fading = false;
+        pb_render(s_pb, s_tmp, BLOCK, t0m);
+        pb_status_t st;
+        pb_status(s_pb, &st);
+        if (st.load_errors != seen_load_errors) {
+            seen_load_errors = st.load_errors;
+            s_load_error_us = esp_timer_get_time();
         }
-
-        if (c.state == MAPA_STATE_PLAYING && start < BLOCK) {
-            /* rééchantillonnage linéaire : sortie i <- source (frac + i * ratio),
-             * s_src[0] = dernière trame du bloc précédent */
-            const int n_out = BLOCK - start;
-            int n_new = (int)floor(frac + (double)n_out * ratio);
-            if (n_new > BLOCK + 2)
-                n_new = BLOCK + 2;
-            s_src[0] = hist_l;
-            s_src[1] = hist_r;
-            const uint32_t got = ring_take(c.gen, s_src + 2, (uint32_t)n_new);
-            if ((int)got < n_new) {
-                memset(s_src + 2 + 2 * got, 0, (size_t)(n_new - (int)got) * 2 * sizeof(float));
-                if (s_ring.eof && s_ring.gen == c.gen) {
-                    if (got == 0) {
-                        set_state_if_gen(c.gen, MAPA_STATE_IDLE);
-                        ESP_LOGI(TAG, "fin du fichier");
-                    }
-                } else {
-                    s_sd_underruns++;
-                }
-            }
-            for (int i = 0; i < n_out; ++i) {
-                const double pos = frac + (double)i * ratio;
-                int idx = (int)pos;
-                float f = (float)(pos - (double)idx);
-                if (idx >= n_new) { /* cas limite (ratio < 1, reste ~1) */
-                    idx = n_new - 1;
-                    f = 1.0f;
-                }
-                const float *a = s_src + 2 * idx;
-                s_tmp[2 * (start + i)] = a[0] + (a[2] - a[0]) * f;
-                s_tmp[2 * (start + i) + 1] = a[1] + (a[3] - a[1]) * f;
-            }
-            frac = frac + (double)n_out * ratio - (double)n_new;
-            hist_l = s_src[2 * n_new];
-            hist_r = s_src[2 * n_new + 1];
-            consumed += n_new;
+        if (st.transport == PB_STOP && prev_transport != PB_STOP)
+            tail_cut = true; /* les queues s'éteignent une fois les voix arrêtées */
+        if (st.transport != PB_STOP) {
+            tail_cut = false;
+            tail = 1.0f;
         }
+        prev_transport = st.transport;
+        const bool cutting = tail_cut && !st.sounding;
 
-        /* gain, fondu de sortie, bip, conversion, vumètre */
         float peak = 0.0f, sumsq = 0.0f;
         const int64_t block_now = esp_timer_get_time();
         const bool beep_on = block_now < beep_until;
@@ -636,17 +427,16 @@ static void audio_task(void *arg)
                 if (--gain_steps == 0)
                     gain = gain_target;
             }
-            float g = c.state == MAPA_STATE_PLAYING ? gain : 0;
-            if (fading) {
-                fade -= fade_inc;
-                if (fade <= 0.0f) {
-                    fade = 0.0f;
-                }
-                g *= fade;
+            if (cutting && tail > 0.0f) {
+                tail -= 1.0f / (float)TAIL_CUT_FRAMES;
+                if (tail < 0.0f)
+                    tail = 0.0f;
             }
             float l = s_tmp[2 * i], r = s_tmp[2 * i + 1];
             mapa_audio_fx_filter(&s_fx, &l, &r);
-            l *= g; r *= g;
+            const float g = gain * tail;
+            l *= g;
+            r *= g;
             if (beep_on) {
                 const int64_t t_rel = block_now - ident_start + ((int64_t)i * 1000000) / (int64_t)s_rate;
                 const float b = ident_sample(t_rel, &beep_phase, s_rate);
@@ -654,23 +444,19 @@ static void audio_task(void *arg)
                 r += b;
             }
             mapa_audio_fx_limit(&s_fx, &l, &r);
-            float p = fmaxf(fabsf(l), fabsf(r));
-            if (p > peak) peak = p;
-            sumsq += 0.5f * (l*l + r*r); /* stereo: opposite channels must not cancel the meter */
+            const float p = fmaxf(fabsf(l), fabsf(r));
+            if (p > peak)
+                peak = p;
+            sumsq += 0.5f * (l * l + r * r); /* stéréo : des canaux opposés ne s'annulent pas au vumètre */
             s_out[2 * i] = to_i32(l);
             s_out[2 * i + 1] = to_i32(r);
         }
         if (beep_phase > 2.0 * M_PI)
             beep_phase = fmod(beep_phase, 2.0 * M_PI);
-        if (fading && fade <= 0.0f) {
-            fading = false;
-            portENTER_CRITICAL(&s_ctl_mux);
-            if (s_ctl.gen == c.gen) {
-                s_ctl.state = MAPA_STATE_IDLE;
-                s_ctl.stop_pending = false;
-            }
-            portEXIT_CRITICAL(&s_ctl_mux);
-            ESP_LOGI(TAG, "stop (fondu terminé)");
+        if (cutting && tail <= 0.0f) {
+            mapa_audio_fx_clear(&s_fx);
+            tail = 1.0f;
+            tail_cut = false;
         }
 
         portENTER_CRITICAL(&s_misc_mux);
@@ -683,8 +469,9 @@ static void audio_task(void *arg)
         portENTER_CRITICAL(&s_fx_mux);
         s_fx_applied = fx_revision;
         s_fx_gain = s_fx.limiter_gain;
-        uint32_t render_us = (uint32_t)(esp_timer_get_time() - render_started);
-        if (render_us > s_render_max_us) s_render_max_us = render_us;
+        const uint32_t render_us = (uint32_t)(esp_timer_get_time() - render_started);
+        if (render_us > s_render_max_us)
+            s_render_max_us = render_us;
         portEXIT_CRITICAL(&s_fx_mux);
         size_t wrote = 0;
         i2s_channel_write(s_tx, s_out, sizeof s_out, &wrote, portMAX_DELAY);
@@ -695,6 +482,12 @@ static void audio_task(void *arg)
 /* ======================================================================== */
 /* API                                                                      */
 /* ======================================================================== */
+static void *alloc_prefer_psram(size_t bytes)
+{
+    void *p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
 esp_err_t audio_engine_start(mapa_codec_t codec)
 {
     s_fx_config = mapa_fx_defaults();
@@ -703,18 +496,41 @@ esp_err_t audio_engine_start(mapa_codec_t codec)
     if (!s_reverb_buffer) s_reverb_buffer = heap_caps_malloc(MAPA_REVERB_SAMPLES * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_reverb_buffer) ESP_LOGW(TAG, "Mémoire indisponible : réverbération désactivée");
     if (!s_delay_buffer) ESP_LOGW(TAG, "PSRAM indisponible : délai désactivé, filtres/EQ/limiteur disponibles");
-    uint32_t cap = RING_FRAMES_PSRAM;
-    s_ring.buf = heap_caps_malloc((size_t)cap * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_ring.buf) {
-        cap = RING_FRAMES_IRAM;
-        s_ring.buf = heap_caps_malloc((size_t)cap * 2 * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        ESP_LOGW(TAG, "pas de PSRAM : anneau réduit à %u trames", (unsigned)cap);
-    }
-    if (!s_ring.buf)
-        return ESP_ERR_NO_MEM;
-    s_ring.cap = cap;
 
-    s_reader_q = xQueueCreate(4, sizeof(open_cmd_t));
+    /* anneaux des voix : PSRAM, sinon petits anneaux en mémoire interne */
+    int16_t *rings[PB_VOICES] = {0};
+    uint32_t ring_frames = RING_FRAMES_PSRAM;
+    for (int i = 0; i < PB_VOICES; ++i)
+        rings[i] = heap_caps_malloc((size_t)ring_frames * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rings[PB_VOICES - 1]) {
+        for (int i = 0; i < PB_VOICES; ++i)
+            free(rings[i]);
+        ring_frames = RING_FRAMES_IRAM;
+        for (int i = 0; i < PB_VOICES; ++i)
+            rings[i] = heap_caps_malloc((size_t)ring_frames * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        ESP_LOGW(TAG, "pas de PSRAM : anneaux réduits à %u trames par voix", (unsigned)ring_frames);
+    }
+    s_pb = alloc_prefer_psram(sizeof *s_pb);
+    pb_score_t *scores = alloc_prefer_psram(2 * sizeof(pb_score_t));
+    pb_clip_t *clips = alloc_prefer_psram(2 * SCORE_CLIPS * sizeof(pb_clip_t));
+    uint8_t *done = alloc_prefer_psram(SCORE_CLIPS);
+    if (!rings[PB_VOICES - 1] || !s_pb || !scores || !clips || !done)
+        return ESP_ERR_NO_MEM;
+    memset(scores, 0, 2 * sizeof(pb_score_t));
+    scores[0].clips = clips;
+    scores[1].clips = clips + SCORE_CLIPS;
+    scores[0].cap = scores[1].cap = SCORE_CLIPS;
+    const pb_lock_t lock = {NULL, pb_lock_fn, pb_unlock_fn};
+    pb_init(s_pb, rings, ring_frames, &scores[0], &scores[1], done, &lock);
+    for (int i = 0; i < PB_VOICES; ++i) {
+        s_files[i].buf = heap_caps_malloc(IO_BUF, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        if (!s_files[i].buf)
+            return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "moteur multi-voix : %d voix, anneaux de %u trames, %d clips par partition", PB_VOICES,
+             (unsigned)ring_frames, SCORE_CLIPS);
+    score_store_load(); /* oiseau autonome : partition et lecteurs enregistrés */
+
     ESP_ERROR_CHECK(i2s_setup(codec));
     xTaskCreatePinnedToCore(audio_task, "audio_out", 6144, NULL, configMAX_PRIORITIES - 2, NULL, 1);
     xTaskCreatePinnedToCore(reader_task, "sd_reader", 6144, NULL, 10, NULL, 0);
@@ -731,31 +547,28 @@ esp_err_t audio_engine_start(mapa_codec_t codec)
 
 void audio_play(const char *file, int64_t t_start_master, int64_t pos_smp, bool loop)
 {
-    open_cmd_t cmd = {.t_start = t_start_master, .pos = pos_smp < 0 ? 0 : pos_smp, .loop = loop};
-    snprintf(cmd.file, sizeof cmd.file, "%s", file ? file : "");
-    portENTER_CRITICAL(&s_ctl_mux);
-    cmd.gen = ++s_gen_counter;
-    s_ctl.req_gen = cmd.gen;
-    s_ctl.state = MAPA_STATE_IDLE; /* le lecteur publiera ARMED une fois prêt */
-    s_ctl.stop_pending = false;
-    portEXIT_CRITICAL(&s_ctl_mux);
-    if (xQueueSend(s_reader_q, &cmd, 0) != pdTRUE)
-        ESP_LOGE(TAG, "file du lecteur pleine, play ignoré");
+    pb_cmd_t c = {.kind = PB_CMD_V1_PLAY, .t_master = t_start_master, .loop = loop};
+    c.pos_us = (pos_smp < 0 ? 0 : pos_smp) * 1000000 / PB_RATE;
+    snprintf(c.file, sizeof c.file, "%s", file ? file : "");
+    if (!pb_post(s_pb, &c))
+        ESP_LOGE(TAG, "file de commandes pleine, play ignoré");
 }
 
 void audio_stop(int64_t t_master, int fade_ms)
 {
-    portENTER_CRITICAL(&s_ctl_mux);
-    s_ctl.req_gen = 0; /* annule une lecture en cours de préparation */
-    if (s_ctl.state == MAPA_STATE_PLAYING) {
-        s_ctl.stop_pending = true;
-        s_ctl.t_stop_master = t_master;
-        s_ctl.fade_frames = (uint32_t)((int64_t)(fade_ms < 1 ? 1 : fade_ms) * s_rate / 1000);
-    } else {
-        s_ctl.state = MAPA_STATE_IDLE;
-    }
-    portEXIT_CRITICAL(&s_ctl_mux);
+    const pb_cmd_t c = {.kind = PB_CMD_TRANSPORT, .force = true, .state = PB_STOP, .t_master = t_master,
+                        .fade_ms = fade_ms < 1 ? 1 : fade_ms};
+    if (!pb_post(s_pb, &c))
+        ESP_LOGE(TAG, "file de commandes pleine, stop ignoré");
 }
+
+bool audio_post(const pb_cmd_t *cmd) { return pb_post(s_pb, cmd); }
+void audio_status(pb_status_t *out) { pb_status(s_pb, out); }
+pb_score_t *audio_score_acquire(void) { return pb_score_acquire(s_pb); }
+void audio_score_submit(pb_score_t *s) { pb_score_submit(s_pb, s); }
+void audio_score_release(pb_score_t *s) { pb_score_release(s_pb, s); }
+void audio_players_submit(const pb_player_def_t defs[PB_PLAYERS]) { pb_players_submit(s_pb, defs); }
+int audio_voices(void) { return PB_VOICES; }
 
 void audio_set_gain(float gain, int ramp_ms)
 {
@@ -780,10 +593,19 @@ void audio_identify(int duration_ms)
 
 mapa_state_t audio_state(void)
 {
-    portENTER_CRITICAL(&s_ctl_mux);
-    mapa_state_t s = s_ctl.state;
-    portEXIT_CRITICAL(&s_ctl_mux);
-    return s;
+    pb_status_t st;
+    pb_status(s_pb, &st);
+    if (st.armed)
+        return MAPA_STATE_ARMED;
+    if (st.transport == PB_PLAY)
+        return MAPA_STATE_PLAYING;
+    if (st.transport == PB_PAUSE)
+        return MAPA_STATE_PAUSED;
+    if (st.sounding)
+        return MAPA_STATE_PLAYING;
+    if (s_load_error_us && esp_timer_get_time() - s_load_error_us < 3000000)
+        return MAPA_STATE_ERROR;
+    return MAPA_STATE_IDLE;
 }
 
 void audio_get_meter(float *rms, float *peak)
@@ -797,15 +619,22 @@ void audio_get_meter(float *rms, float *peak)
     portEXIT_CRITICAL(&s_misc_mux);
 }
 
-float audio_get_rate_ppm(void) { return s_rate_ppm; }
+float audio_get_rate_ppm(void)
+{
+    pb_status_t st;
+    pb_status(s_pb, &st);
+    return st.rate_ppm;
+}
 
 void audio_get_stats(uint32_t *sync_corrections, uint32_t *sd_underruns, uint32_t *i2s_underruns,
                      int32_t *last_error_frames)
 {
-    *sync_corrections = s_sync_corrections;
-    *sd_underruns = s_sd_underruns;
+    pb_status_t st;
+    pb_status(s_pb, &st);
+    *sync_corrections = st.sync_jumps;
+    *sd_underruns = st.underruns;
     *i2s_underruns = s_i2s_underruns;
-    *last_error_frames = s_last_err;
+    *last_error_frames = st.last_err_frames;
 }
 
 bool audio_set_fx(const mapa_fx_config_t *config, int32_t revision)
