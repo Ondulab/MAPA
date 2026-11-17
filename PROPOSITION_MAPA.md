@@ -3,6 +3,24 @@
 *Proposition d'architecture v0.1 — 10/11/2026 — ELECTRO-CREA*
 *Système de diffusion multi-nœuds spatialisée · Nathalie / Micromondes / Ici l'Onde · plateforme réutilisable pour d'autres projets (Serpent Nu, Micro Contact…)*
 
+## Point d'avancement — 13 novembre 2026
+
+Le calendrier ci-dessous reste la proposition initiale. Plusieurs fonctions ont été réalisées en avance : découverte et reconnexion des nœuds, lecture SD horodatée avec correction de dérive, plan/mixer, MIDI learn, cues de niveaux et transport, transferts HTTP, OTA et configuration Wi-Fi par USB. `mapa.cfg` fait désormais foi à chaque démarrage lorsqu'il existe ; les réglages Wi-Fi USB/HTTP le mettent à jour. Les commandes de diagnostic audio expérimentales ont été retirées.
+
+**Livré et validé sur un ESP : préparation fiable des fichiers.** Le firmware 0.2.3 et l'app comparent le SHA-256 au clic sur Synchroniser, détectent un contenu modifié même à taille identique et vérifient les données relues sur SD après transfert. L'ancien fichier est conservé tant que le remplacement n'est pas validé. Les vérifications sont réservées aux nœuds au repos. Tests réussis : suites hôte existantes, 8 scénarios du client JUCE/HTTP, helpers SD sous ASan/UBSan, puis transfert réel de 1 Mo sur ESP (identique, changement de même taille, empreinte erronée et transfert coupé). Firmware installé et app relancée.
+
+**Effets — version 0.2.5 :** HPF/LPF, trois EQ paramétriques, limiteur de crêtes, écho filtré et réverbération stéréo dans l’ESP. Rack inspiré de Reaper : chaîne à gauche, paramètres du module à droite, potentiomètres et valeurs éditables, ajout/retrait et bypass. MIDI learn directement sur les paramètres et activations, CC/canal manuel et affectations partagées, dans l’esprit de Sp3ctra. Master vertical à droite ; menus Session, MIDI, Réglages et À propos en haut. Sessions nommées avec ouverture/remplacement, sauvegarde atomique et réouverture de la dernière session.
+
+La première réverbération à pleine fréquence provoquait des décrochages I2S. Après réduction du seul chemin réverbéré à Fs/4, filtrage/interpolation, buffer interne d’environ 20 Kio et suppression des recalculs inutiles des biquads : deux lectures silencieuses de 12 s à 44,1/48 kHz, toute la chaîne active et temps d’effets modifiés à 5 Hz, sans sous-alimentation SD/I2S ajoutée. Le maximum de rendu mesuré sur ce court essai est 10,2 ms (inclut transitions et préemptions) ; ce n’est pas une garantie de marge temps réel en représentation. Un second essai sur le firmware final, 20 s par fréquence avec filtres/EQ/écho/réverbération modifiés à 10 Hz, n’a ajouté aucune sous-alimentation ; maximum de rendu 7,45 ms. App 0.1.35 et firmware 0.2.5. Tests hôte DSP/OSC sous ASan/UBSan, MIDI (notes, fronts CC, macros, persistance), JSON et remplacement des sessions réussis. La validation acoustique et les essais longs restent à faire. Modulation à développer ensuite.
+
+**Suite priorisée :**
+
+1. Valider la synchronisation physique sur **au moins deux ESP**, puis 6–12 : départ, dérive sur une lecture longue, reconnexion, charge Wi-Fi, pertes et sous-alimentations. L'objectif ≤1 ms n'est pas encore une mesure validée sur plusieurs cartes.
+2. Valider les effets à l’écoute sur l’oiseau, puis compléter les cues de fichiers et enchaînements ; documenter une procédure de préparation et de secours utilisable en représentation.
+3. Développer la spatialisation DBAP/matrice, puis le streaming avec tampon de gigue, après validation du socle SD et réseau.
+
+**Écart technique avec l'architecture initiale :** l'APLL fournit actuellement l'horloge I2S fixe ; la correction de dérive passe par un rééchantillonnage logiciel borné à ±500 ppm. Le réglage ES8388 validé reste MCLK = 128 fs et slots I2S de 32 bits.
+
 ---
 
 ## 1. Objectif

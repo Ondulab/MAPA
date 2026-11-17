@@ -23,27 +23,58 @@ docs/       documentation HTML
 python3 tools/mapa_cli.py simulate 6   # 6 faux nœuds, pour tester l'app sans carte
 
 ./scripts/flash_node.sh                # firmware : build + flash (230400 bauds) + moniteur série
-./scripts/run_tests.sh                 # tests hôte (codec OSC, synchro, WAV)
+./scripts/run_tests.sh                 # tests hôte (OSC, synchro, WAV, configuration SD/USB, flash USB simulé)
+bash scripts/run_file_sync_tests.sh    # intégrité SD + client JUCE/HTTP (JUCE et ESP-IDF installés)
 ```
 
-Onglets : **Plan** (double-clic = identifier, molette = gain), **Mixer** (clic droit = MIDI learn), **Cues** (niveaux + fondu en dB + PLAY/STOP, GO), **Fichiers** (bibliothèque, affectation, synchronisation), **Nœuds** (diagnostic, mise à jour du firmware par OTA).
+Onglets : **Plan** (double-clic = identifier, molette = gain), **Mixer** (tranches et, dessous, effets de l’oiseau sélectionné ; clic droit = MIDI learn), **Cues** (niveaux + fondu en dB + PLAY/STOP, GO), **Oiseaux** (bibliothèque, fichier affecté et synchronisation par oiseau, diagnostic derrière « Détails techniques », Wi-Fi, firmware par OTA ou USB).
 
 Raccourcis de l'app : **Espace** play/stop · **Entrée** GO (cue suivante) · **Échap** stop (ou annule un MIDI learn) · **⌘S** enregistre la session (`~/Library/Application Support/MAPA/session.json`, sauvegarde automatique toutes les 5 s).
 
 ## Mettre une carte en route
 
 1. Copier un ou plusieurs `.wav` (48 kHz, 16 ou 24 bits, mono ou stéréo) à la racine d'une microSD FAT32. Le premier par ordre alphabétique est le fichier par défaut.
-2. Facultatif : `mapa.cfg` à la racine de la SD :
+2. Réseau Wi-Fi : par défaut le nœud cherche `MAPA` / `acousmonium` (`idf.py menuconfig` → *MAPA nœud*). En phase 0, le Partage Internet du Mac avec ce SSID suffit. Pour un autre réseau, soit `mapa.cfg` à la racine de la SD :
    ```
    ssid=MAPA
    password=acousmonium
    name=Rouge-gorge
    ```
-   Par défaut le nœud cherche le réseau `MAPA` / `acousmonium` (`idf.py menuconfig` → *MAPA nœud*). En phase 0, le Partage Internet du Mac avec ce SSID suffit.
+   soit le réglage depuis l'app (voir plus bas). Depuis le firmware 0.2.2, **`mapa.cfg` fait foi à chaque démarrage** s'il contient un réseau valide. Les réglages Wi-Fi envoyés par l'app, HTTP ou USB mettent ce fichier à jour lorsqu'il existe, en conservant les commentaires et les autres clés. Sans ce fichier, la mémoire interne NVS prend le relais.
 3. DIP switch pour la SD (mode 1 bit) : 2 et 3 sur ON, les autres sur OFF (à confirmer sur la carte).
-4. `./scripts/flash_node.sh` : le moniteur série affiche le rapport de phase 0 (codec, PSRAM, débit SD, IP). Un bip au démarrage confirme que le codec fonctionne.
+4. `./scripts/flash_node.sh` : le moniteur série affiche le codec, la PSRAM, la SD et l'IP. Le démarrage est silencieux ; le bouton **Identifier** permet de repérer un oiseau à la demande.
 
 Envoyer un fichier sur un nœud sans retirer la carte : `python3 tools/mapa_cli.py upload <ip> fichier.wav`. Pour une mise à jour OTA : `curl --data-binary @firmware/node/build/mapa_node.bin http://<ip>/ota`.
+
+**Changer de réseau Wi-Fi** : onglet *Oiseaux* → « Réseau Wi-Fi… » (un nœud ou tous les nœuds en ligne), ou `python3 tools/mapa_cli.py wifi <ip> <ssid> [mot de passe]`. Le nœud mémorise le réseau et redémarre. S'il ne trouve pas son réseau pendant 30 s, il ouvre le point d'accès de secours `MAPA-xxxx` (mot de passe `acousmonium`, LED à 4 Hz) : connecter le Mac à ce réseau, le nœud apparaît dans l'app (192.168.4.1) et on le règle de la même façon, ou dans un navigateur sur http://192.168.4.1/wifi.
+
+**Flasher et configurer par USB, sans réseau** (firmware 0.2.1 ou ultérieur pour la console) :
+
+1. Brancher l'oiseau avec un câble USB **de données**. Onglet *Nœuds* → **Flasher par USB…**, disponible même sans nœud en ligne. Choisir son port (AudioKit CP2102 : généralement `/dev/cu.usbserial-0001`) et fermer tout moniteur série ouvert dessus.
+2. **Carte vierge ou réinstallation** : la section *Firmware* lit `flasher_args.json` du dossier build d'ESP-IDF (`firmware/node/build` après `./scripts/flash_node.sh build`, proposé automatiquement, sinon « Choisir… ») : bootloader, table de partitions, données OTA et `mapa_node.bin`. **Installer le firmware** passe la carte en mode téléchargement par DTR/RTS, écrit les quatre images via le bootloader ROM de l'ESP32 (protocole esptool sans stub, compression zlib, repli sans compression si la ROM refuse) et fait vérifier chaque image par MD5, puis redémarre l'oiseau et relit sa configuration. Ni ESP-IDF ni esptool ne sont nécessaires sur le Mac, seulement le dossier build. 230400 bauds par défaut (maximum mesuré à travers un dock Thunderbolt) ; 921600 possible sur un port USB direct. La carte SD et le réseau mémorisé en NVS sont conservés. Si la carte ne répond pas : maintenir BOOT, appuyer sur EN (RST), relâcher BOOT, puis réessayer.
+3. **Lire le nœud** : le nom, la MAC, la version, le SSID mémorisé et l'IP permettent de vérifier la carte.
+4. Saisir le réseau **2,4 GHz** et son mot de passe, ou le choisir dans **Réseaux connus** (réseaux déjà affectés depuis cette fenêtre), puis **Enregistrer et redémarrer**. Pour un réseau ouvert, cocher explicitement « Réseau ouvert ». Le mot de passe existant n'est jamais relu ni affiché.
+
+Le réglage est écrit dans `mapa.cfg` s'il existe, avec une copie de secours en NVS ; sans fichier, il est conservé uniquement en NVS. Le Wi-Fi du Mac peut rester sur Internet pendant la configuration. Pour piloter ensuite l'oiseau, le Mac doit joindre son réseau (par Ethernet au routeur MAPA ou par Wi-Fi). La confirmation USB indique que le réseau est mémorisé ; elle ne garantit pas la connexion au point d'accès. Relire le nœud par USB permet de consulter son IP ; après 30 s sans IP, le point d'accès de secours s'ouvre comme précédemment. Un fichier illisible ou invalide déclenche le réseau de secours ; une erreur d'écriture SD est signalée, sans prétendre que le réglage a réussi. Les valeurs après `=` sont littérales : ne pas ajouter de guillemets ou d'espaces de présentation ; les espaces du SSID et du mot de passe sont conservés.
+
+Secours en terminal (macOS/Linux, sans dépendance Python supplémentaire) :
+
+```bash
+python3 tools/mapa_cli.py usb ports
+python3 tools/mapa_cli.py usb info /dev/cu.usbserial-0001
+python3 tools/mapa_cli.py usb wifi /dev/cu.usbserial-0001 MAPA  # mot de passe demandé sans écho
+# Réseau ouvert : ajouter --open à la commande wifi.
+```
+
+En terminal, le flash reste `./scripts/flash_node.sh flash` (ESP-IDF).
+
+Un seul programme peut utiliser le port à la fois : fermer le dialogue USB avant `flash_node.sh` ou un moniteur série. Si la carte ne répond pas, vérifier le câble, le port et la version du firmware. SSID : 1 à 32 octets UTF-8 ; mot de passe : vide ou 8 à 63 octets (les accents comptent plusieurs octets).
+
+## Niveau de sortie et firmware 0.2.2
+
+Le menu contextuel d'un oiseau → **Sortie audio** propose **+3 dB (sortie renforcée)** : gain analogique du codec ES8388, indépendant des faders de piste et du maître. C'est environ ×1,41 en tension ; il ne remplace pas un amplificateur externe si la sortie manque de puissance. Revenir à 0 dB en cas de saturation de la sortie ou de l'entrée branchée. Les réglages existants sont conservés ; le gain n'est pas augmenté automatiquement.
+
+Les anciens menus de diagnostic audio, signaux de test, variantes d'horloge, écriture directe des registres et outils de balayage ont été retirés. La configuration validée est conservée : APLL, MCLK 128 fs, créneaux I2S 32 bits et codec 16 bits. Le signal **Identifier** reste disponible. La suite de tests de non-régression (`run_tests.sh`) demeure indépendante du logiciel en représentation. Les nouveaux tests DSP restent eux aussi sur l’hôte ; aucun générateur de test n’est ajouté à l’app ni au firmware.
 
 ## Réutilisé de Sp3ctra_VST
 
@@ -51,3 +82,31 @@ Envoyer un fichier sur un nœud sans retirer la carte : `python3 tools/mapa_cli.
 - `app/cmake/generate_version_header.cmake` : version auto-incrémentée.
 - JUCE 9.0.1 : la copie déjà téléchargée par Sp3ctra est réutilisée.
 - Charte graphique Sp3ctra : `app/source/ui/MapaTheme.h`.
+
+## Synchronisation des fichiers
+
+Avec le firmware **0.2.3+**, « Synchroniser » compare le contenu SHA-256 du fichier local et de celui de la SD, même s'ils portent le même nom et ont la même taille. Seuls les contenus différents sont envoyés. Après transfert, l'ESP relit la copie enregistrée et l'app vérifie son empreinte avant d'afficher « envoyé et vérifié » ; un contenu déjà identique affiche « identique, vérifié ».
+
+La liste SD reste légère : sa mention « présent · à vérifier » ne compare que la présence et la taille. Le résultat dans la colonne Transfert correspond à la dernière synchronisation demandée. Arrêter la lecture avant cette préparation. Une annulation ou une erreur n'est jamais affichée comme une réussite ; en cas de réponse perdue, relancer Synchroniser permet de vérifier le fichier déjà reçu sans l'envoyer de nouveau.
+
+Le remplacement conserve l'ancien fichier jusqu'à validation du nouveau. Une sauvegarde interrompue entre les renommages est récupérée au démarrage. Le CLI `upload` vérifie lui aussi l'empreinte renvoyée par le nœud.
+
+## Effets sur un oiseau — firmware 0.2.5+
+
+Dans **Mixer**, cliquer une tranche la sélectionne (cadre lime) : ses effets s’affichent **sous les tranches**, sans fenêtre séparée ; le panneau suit toujours l’oiseau sélectionné (mixer, plan, Oiseaux, KEY1, MIDI, ⌘← ⌘→) et se replie avec ▾. Quatre modules côte à côte, dans l’ordre de la chaîne : **Égaliseur** (coupe-bas, coupe-haut et trois bandes sur une seule courbe, un seul ON), **Écho**, **Réverbération**, **Limiteur**. Chaque module a un visuel à poignées (courbe de l’égaliseur, répétitions de l’écho, enveloppe de la réverbération, courbe et réduction du limiteur) et ses barres ; glisser, molette (Maj = pas fin), double-clic = défaut, clic droit = MIDI. **Régler un module l’active** : on entend toujours ce qu’on règle. Sur chaque tranche, quatre pastilles EQ / Éc / Rv / Li basculent les modules (clic droit = MIDI) et une barre montre la réduction du limiteur. **Chaîne ON / OFF** contourne tout. Barre d’actions : **Copier / Coller** (module courant ou chaîne, aussi via le presse-papiers système), **Appliquer à…** plusieurs oiseaux, **Préréglages** (et réinitialisation du module). Raccourcis : 1–4 module courant, B ON/OFF, ⌘B chaîne, ⌘C ⌘V, M mode Map MIDI. Menu MIDI → **Affecter mon contrôleur…** : huit potards puis deux boutons, actionnés dans l’ordre, pilotent ensuite l’oiseau sélectionné.
+
+- **Passe-haut / passe-bas**, 12 dB/octave, activables séparément.
+- **Égaliseur paramétrique à trois bandes** : fréquence, gain ±12 dB, Q (largeur).
+- **Délai / écho stéréo** : 20–1000 ms, répétitions jusqu’à 85 %, dosage jusqu’à 60 %, filtrage des répétitions. Disponible avec la PSRAM de l’ESP32-A1S.
+- **Réverbération stéréo** : durée 0,2–8 s, absorption des aigus, dosage 0–60 %, pré-délai 0–100 ms. Points de départ Petite pièce, Salle et Longue. Traitement dans l’ESP, environ 20 Kio de mémoire. Le signal réverbéré est calculé à 11,025/12 kHz avec filtrage avant réduction et interpolation en sortie : caractère volontairement sombre, adapté au budget CPU ; le son direct reste à pleine fréquence.
+- **Limiteur de crêtes numériques**, plafond −18 à −0,3 dBFS et relâchement réglable, sans gain automatique. Il ne mesure pas la puissance de l’enceinte ni les crêtes analogiques.
+
+Les réglages initiaux sont neutres : HPF/LPF, écho, réverbération et limiteur désactivés, EQ plats. **Chaîne active** compare avec/sans ; **Réinitialiser le module** remet ses paramètres initiaux. Les changements sont adoucis. Le fader et STOP agissent sur les queues d’effets, également coupées à la fin du fichier. Une instance par module ; ordre fixe filtres → EQ → écho → réverbération → limiteur.
+
+La ligne d’état distingue « Envoi des réglages… », « Réglages confirmés · réduction x dB » et « Sans réponse depuis x s » (nœud qui refuse ou ne répond plus) ; un module que l’oiseau n’annonce pas (écho ou réverbération sans PSRAM) est marqué « indisponible sur cet oiseau ». Les réglages sont sauvegardés dans la session du Mac, puis réappliqués après reconnexion, avec une ligne de journal. Sur un redémarrage de l’oiseau sans maître, les effets reviennent à leur état neutre. La modulation reste à développer.
+
+**MIDI learn** : clic droit directement sur une barre, le master, un bouton ON/OFF, PLAY/STOP ou M/S. Apprentissage, portée (**oiseau sélectionné** par défaut : le contrôleur suit l’oiseau choisi dans le mixer, le plan, KEY1 ou par note MIDI ; ou « cet oiseau seulement »), choix manuel CC/canal et suppression ; point ambre plein ou creux sur les contrôles affectés. Mode **Map** (touche M) : tous les contrôles s’affichent avec leur CC, un clic arme le learn. Sélection par MIDI : menu MIDI → oiseau précédent / suivant, ou clic droit sur une tranche → note de sélection. Reprise douce : après un changement d’oiseau, un potard absolu n’agit que lorsqu’il a rejoint la valeur courante (« ⇠ rattraper » dans le panneau). Un CC peut piloter plusieurs cibles. Activation : CC 0–63 = off, 64–127 = on ; une note bascule à chaque nouvel appui. PLAY/STOP/GO ne réagissent qu’au front montant. Les affectations font partie de la session.
+
+**Tester sans matériel** : `python3 tools/mapa_cli.py simulate 4` parle FX v2 (accusé, réduction simulée du limiteur) ; `--fx-no-ack 2` simule un nœud qui ne confirme jamais, `--fx-caps 3:1` un nœud sans écho ni réverbération, `--fx-reduction 8` une réduction plus forte.
+
+Le **master vertical** occupe la bande de droite. Les menus **SESSION**, **MIDI**, **RÉGLAGES** et **À PROPOS** sont en haut à droite. Session : nouvelle, ouvrir, enregistrer, enregistrer sous et afficher dans le Finder. La dernière session est rouverte au lancement ; l’ouverture remplace les nœuds, les FX, les affectations MIDI, la bibliothèque et les cues, sans relancer la lecture. Les sauvegardes sont atomiques et automatiques toutes les 5 s après modification. À propos contient les crédits et composants.

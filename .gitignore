@@ -4,6 +4,7 @@
 
 # Builds
 app/build/
+app/build-file-tests/
 firmware/node/build/
 firmware/node/sdkconfig
 firmware/node/sdkconfig.old
@@ -28,3 +29,4 @@ tools/mesure/build/
 
 # Réglages locaux de VS Code (chemins absolus)
 .vscode/
+/tools/ui_test/bin/

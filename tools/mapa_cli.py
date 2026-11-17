@@ -8,10 +8,12 @@ Rôles :
             (list, play, stop, gain, identify, name, quit).
   simulate  Lance N faux nœuds sur cette machine, pour tester l'app MAPA
             Master sans carte (hello, synchro d'horloge, play/stop/gain,
-            vumètre simulé).
+            vumètre simulé, chaîne FX v2 avec accusé et réduction simulée ;
+            options de panne --fx-no-ack, --fx-caps).
   sniff     Affiche tous les messages OSC reçus sur un port.
   upload    Envoie un fichier sur la SD d'un nœud (HTTP PUT).
   files     Liste les fichiers d'un nœud (HTTP GET /files).
+  usb       Lit ou configure le Wi-Fi d'un oiseau branché en USB, sans réseau.
 
 Protocole : protocol/PROTOCOL.md et protocol/mapa_protocol.h.
 """
@@ -19,6 +21,7 @@ Protocole : protocol/PROTOCOL.md et protocol/mapa_protocol.h.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -30,11 +33,16 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 
 PORT_NODE = 9000
 PORT_MASTER = 9001
 PROTO = 1
+FX_PROTO = 2          # protocole FX v2 (mapa_protocol.h : MAPA_FX_PROTOCOL_VERSION)
+FX_CAPS_ALL = 7       # bit 1 filtres/EQ/limiteur, bit 2 écho, bit 4 réverbération
+FX_SET_TYPES = "ii" + "f" * 11 + "iffiffffiffffiii"   # /mapa/fx/set, 29 arguments
+FX_LIMITER_BIT = 16
 STATE_NAMES = {0: "idle", 1: "armed", 2: "playing", 3: "error"}
 CODEC_NAMES = {0: "none", 1: "ES8388", 2: "AC101"}
 
@@ -246,8 +254,29 @@ BIRDS = ["Merle", "Rouge-gorge", "Mésange", "Pinson", "Fauvette", "Rossignol",
          "Grive", "Loriot", "Huppe", "Pic vert", "Chouette", "Alouette"]
 
 
+def fx_config_valid(a: list) -> bool:
+    """Mêmes bornes que protocol/mapa_fx.c (mapa_fx_valid) ; a = les 28 valeurs après la révision."""
+    def flag(v): return v in (0, 1)
+    def rng(v, lo, hi): return isinstance(v, (int, float)) and math.isfinite(v) and lo <= v <= hi
+    enabled, hpf, lpf = a[0], a[1], a[2]
+    eq = a[3:12]
+    limiter, ceiling, release = a[12], a[13], a[14]
+    delay, delay_ms, feedback, mix, tone = a[15], a[16], a[17], a[18], a[19]
+    reverb, decay, damping, rmix, predelay = a[20], a[21], a[22], a[23], a[24]
+    filters_on, eq_on, modules = a[25], a[26], a[27]
+    ok = all(flag(v) for v in (enabled, limiter, delay, reverb, filters_on, eq_on))
+    ok = ok and all(v == 0 or rng(v, 20, 20000) for v in (hpf, lpf))
+    for i in range(3):
+        ok = ok and rng(eq[3*i], 20, 20000) and rng(eq[3*i+1], -12, 12) and rng(eq[3*i+2], .25, 8)
+    ok = ok and rng(ceiling, -18, -.3) and rng(release, 20, 1000)
+    ok = ok and rng(delay_ms, 20, 1000) and rng(feedback, 0, .85) and rng(mix, 0, .6) and rng(tone, 200, 12000)
+    ok = ok and rng(decay, .2, 8) and rng(damping, 0, 1) and rng(rmix, 0, .6) and rng(predelay, 0, 100)
+    return ok and isinstance(modules, int) and 0 <= modules <= 31
+
+
 class FakeNode:
-    def __init__(self, index: int, master_host: str, broadcast: bool):
+    def __init__(self, index: int, master_host: str, broadcast: bool, fx_caps: int = FX_CAPS_ALL,
+                 fx_ack: bool = True, fx_reduction_db: float = 4.0, master_port: int = PORT_MASTER):
         self.index = index
         self.mac = "02:4d:41:50:41:%02x" % index  # préfixe local administré
         self.name = ""
@@ -255,8 +284,15 @@ class FakeNode:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self.sock.bind(("0.0.0.0", 0))  # port éphémère : le maître répond à la source
-        self.hello_dst = (master_host, PORT_MASTER)
+        self.hello_dst = (master_host, master_port)
+        self.master_port = master_port
         self.broadcast = broadcast
+        # chaîne FX v2 : capacités annoncées, accusé (ou panne simulée), réduction du limiteur
+        self.fx_caps = fx_caps
+        self.fx_ack = fx_ack
+        self.fx_reduction_db = fx_reduction_db
+        self.fx_revision = 0      # dernière révision acceptée
+        self.fx: list | None = None  # les 28 valeurs acceptées (après la révision)
         self.master = None
         # horloge locale décalée et qui dérive (simule le quartz du nœud)
         self.clock_offset_us = random.randint(-5_000_000, 5_000_000)
@@ -287,14 +323,16 @@ class FakeNode:
         last_hello = 0.0
         last_sync = 0.0
         last_meter = 0.0
+        last_fx = 0.0
         while self.running:
             t = time.monotonic()
             if t - last_hello >= 1.0:
                 last_hello = t
-                pkt = osc_build("/mapa/hello", "ssssiiiihisiii", self.mac, "sim-0.1.0", self.name,
+                pkt = osc_build("/mapa/hello", "ssssiiiihisiiiii", self.mac, "sim-0.2.5", self.name,
                                 self.color, -50 - self.index, 4000, 28000, self.state,
-                                self.offset_est, self.rtt, self.file, 1, 4096, PROTO)
-                dst = ("255.255.255.255", PORT_MASTER) if self.broadcast and not self.master else (
+                                self.offset_est, self.rtt, self.file, 1, 4096, PROTO,
+                                FX_PROTO, self.fx_caps)
+                dst = ("255.255.255.255", self.master_port) if self.broadcast and not self.master else (
                     self.master or self.hello_dst)
                 try:
                     self.sock.sendto(pkt, dst)
@@ -314,7 +352,50 @@ class FakeNode:
                 if t < self.ident_until:
                     lvl = max(lvl, 0.5)
                 self._send_master(osc_build("/mapa/meter", "ff", lvl * 0.7, lvl))
+            if self.master and t - last_fx >= 0.1:
+                last_fx = t
+                self._send_master(osc_build("/mapa/fx/state", "ifi", self.fx_revision if self.fx_ack else 0,
+                                            self.fx_limiter_gain(t), self.fx_render_us()))
             time.sleep(0.01)
+
+    def fx_limiter_active(self) -> bool:
+        a = self.fx
+        return bool(a and a[0] and a[12] and (a[27] & FX_LIMITER_BIT))
+
+    def fx_limiter_gain(self, t: float) -> float:
+        """Gain du limiteur (1 = aucune réduction) : réduction simulée qui ondule entre la moitié et la totalité de --fx-reduction."""
+        if not self.fx_limiter_active() or self.fx_reduction_db <= 0:
+            return 1.0
+        reduction = self.fx_reduction_db * (0.5 + 0.5 * abs(math.sin(t * (1.7 + 0.3 * self.index))))
+        return 10 ** (-reduction / 20)
+
+    def fx_render_us(self) -> int:
+        a = self.fx
+        if not a or not a[0]:
+            return 300
+        active = sum(1 for flag, bit in ((a[25], 1), (a[26], 2), (a[15], 4), (a[20], 8), (a[12], 16)) if flag and (a[27] & bit))
+        return 900 + 350 * active
+
+    def _fx_set(self, args: list):
+        revision, values = args[0], list(args[1:])
+        if revision == self.fx_revision:
+            return  # réémission de la révision courante : rien à faire, l'état la confirme
+        if not fx_config_valid(values):
+            print(f"[sim {self.index}] FX révision {revision} refusée : valeurs hors bornes")
+            return
+        modules = values[27]
+        if values[15] and (modules & 4) and not (self.fx_caps & 2):
+            print(f"[sim {self.index}] FX révision {revision} refusée : écho indisponible (fx_caps={self.fx_caps})")
+            return
+        if values[20] and (modules & 8) and not (self.fx_caps & 4):
+            print(f"[sim {self.index}] FX révision {revision} refusée : réverbération indisponible (fx_caps={self.fx_caps})")
+            return
+        self.fx_revision, self.fx = revision, values
+        on = [name for name, flag, bit in (("filtres", values[25], 1), ("EQ", values[26], 2), ("écho", values[15], 4),
+                                           ("réverb", values[20], 8), ("limiteur", values[12], 16)) if flag and (modules & bit)]
+        print(f"[sim {self.index}] FX révision {revision} : chaîne {'ON' if values[0] else 'OFF'}, "
+              f"coupe-bas {values[1]:.0f} Hz, actifs = {', '.join(on) or 'aucun'}"
+              f"{'' if self.fx_ack else ' (sans accusé : panne simulée)'}")
 
     def _rx(self):
         while self.running:
@@ -355,14 +436,42 @@ class FakeNode:
             elif address == "/mapa/config":
                 self.name, self.color = args[0], args[1] if len(args) > 1 else self.color
                 print(f"[sim {self.index}] config nom={self.name} couleur={self.color}")
+            elif address == "/mapa/fx/set":
+                if types == FX_SET_TYPES and len(args) == 29:
+                    self._fx_set(args)
+                else:
+                    print(f"[sim {self.index}] /mapa/fx/set ignoré : {len(args)} arguments, types {types}")
+            elif address == "/mapa/audio/out":
+                pass
+
+
+def parse_fx_caps(specs: list[str] | None, count: int) -> list[int]:
+    """--fx-caps N (tous) ou IDX:N (un nœud) ; sans option, toutes les capacités."""
+    caps = [FX_CAPS_ALL] * count
+    for spec in specs or []:
+        if ":" in spec:
+            idx, value = spec.split(":", 1)
+            idx, value = int(idx), int(value)
+            if not 0 <= idx < count:
+                raise ValueError(f"--fx-caps {spec} : index hors de 0..{count - 1}")
+            caps[idx] = value
+        else:
+            caps = [int(spec)] * count
+    if any(not 0 <= c <= FX_CAPS_ALL for c in caps):
+        raise ValueError("--fx-caps : valeur entre 0 et 7")
+    return caps
 
 
 def cmd_simulate(ns):
-    nodes = [FakeNode(i, ns.master, ns.broadcast) for i in range(ns.count)]
+    caps = parse_fx_caps(ns.fx_caps, ns.count)
+    no_ack = set(range(ns.count)) if ns.fx_no_ack == [] else set(ns.fx_no_ack or [])
+    nodes = [FakeNode(i, ns.master, ns.broadcast, fx_caps=caps[i], fx_ack=i not in no_ack,
+                      fx_reduction_db=ns.fx_reduction) for i in range(ns.count)]
     for n in nodes:
         n.start()
     print(f"{ns.count} faux nœuds actifs → hello vers {ns.master}:{PORT_MASTER}"
-          f"{' (broadcast)' if ns.broadcast else ''}. Ctrl+C pour arrêter.")
+          f"{' (broadcast)' if ns.broadcast else ''}. FX v2 : capacités {caps}, "
+          f"sans accusé {sorted(no_ack) or 'aucun'}, réduction max {ns.fx_reduction:g} dB. Ctrl+C pour arrêter.")
     try:
         while True:
             time.sleep(1)
@@ -392,10 +501,19 @@ def cmd_upload(ns):
     size = os.path.getsize(ns.file)
     t = time.monotonic()
     with open(ns.file, "rb") as f:
+        sha = hashlib.sha256()
+        while chunk := f.read(65536):
+            sha.update(chunk)
+        expected = sha.hexdigest()
+        f.seek(0)
         req = urllib.request.Request(url, data=f, method="PUT",
-                                     headers={"Content-Length": str(size)})
+                                     headers={"Content-Length": str(size), "X-MAPA-SHA256": expected})
         with urllib.request.urlopen(req, timeout=600) as r:
             body = r.read().decode(errors="replace")
+        result = json.loads(body)
+        if (result.get("ok") is not True or result.get("name") != name
+                or result.get("size") != size or result.get("sha256") != expected):
+            raise RuntimeError("Copie SD non confirmée (firmware 0.2.3 minimum) ; relancer la synchronisation")
     dt = time.monotonic() - t
     print(f"{name}: {size/1e6:.1f} Mo en {dt:.1f} s ({size/1e6/dt:.2f} Mo/s) → {body.strip()}")
 
@@ -408,9 +526,65 @@ def cmd_files(ns):
     print(f"libre : {data.get('free_mb', '?')} Mo")
 
 
+def fx_packet(config, revision):
+    """Atomic FX protocol v2, shared layout with protocol/mapa_fx.c."""
+    eq = config['eq']
+    values = [revision, int(config['enabled']), float(config['hpf_hz']), float(config['lpf_hz'])]
+    for band in eq:
+        values.extend(float(x) for x in band)
+    values.extend([int(config['limiter']), float(config['ceiling_db']), float(config['release_ms']),
+                   int(config['delay']), float(config['delay_ms']), float(config['feedback']),
+                   float(config['mix']), float(config['tone_hz'])])
+    values.extend([int(config.get('reverb', 0)), float(config.get('reverb_decay', 1.8)),
+                   float(config.get('reverb_damping', .45)), float(config.get('reverb_mix', .2)),
+                   float(config.get('reverb_predelay', 15)), int(config.get('filters_on', 1)),
+                   int(config.get('eq_on', 1)), int(config.get('modules', 31))])
+    return osc_build('/mapa/fx/set', 'ii' + 'f'*11 + 'iffiffffiffffiii', *values)
+
+
+def cmd_fx(ns):
+    """Read current effects; optional JSON file applies a complete configuration."""
+    url = f'http://{ns.node}/fx'
+    def read():
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return json.load(r)
+    current = read()
+    if ns.config:
+        if current.get('protocol') != 2:
+            raise ValueError('Mettre à jour le firmware : protocole FX v2 requis')
+        with open(ns.config, encoding='utf-8') as f:
+            config = json.load(f)
+        revision = random.randint(1, 2**30)
+        packet = fx_packet(config, revision)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            for attempt in range(5):
+                s.sendto(packet, (ns.node, PORT_NODE))
+                time.sleep(.15)
+                current = read()
+                if current.get('revision') == revision:
+                    break
+            else:
+                raise ValueError("Réglages non confirmés : valeurs invalides, effet indisponible ou app maître active")
+    print(json.dumps(current, indent=2, ensure_ascii=False))
+
+
+def cmd_wifi(ns):
+    data = urllib.parse.urlencode({"ssid": ns.ssid, "password": ns.password or ""}).encode()
+    req = urllib.request.Request(f"http://{ns.node}/wifi", data=data, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            print(r.read().decode(errors="replace").strip())
+    except urllib.error.HTTPError as e:
+        print(f"erreur HTTP {e.code} : {e.read().decode(errors='replace').strip()}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    if os.name == "posix":
+        import mapa_usb
+        mapa_usb.add_parser(sub)
 
     sp = sub.add_parser("master", help="maître en ligne de commande")
     sp.add_argument("--port", type=int, default=PORT_MASTER)
@@ -421,6 +595,12 @@ def main():
     sp.add_argument("count", type=int, nargs="?", default=4)
     sp.add_argument("--master", default="127.0.0.1", help="adresse du maître (défaut 127.0.0.1)")
     sp.add_argument("--broadcast", action="store_true", help="hello en broadcast tant que pas de maître")
+    sp.add_argument("--fx-caps", nargs="+", metavar="N|IDX:N",
+                    help="capacités FX annoncées (bit 1 filtres/EQ/limiteur, 2 écho, 4 réverb) ; N pour tous ou IDX:N par nœud")
+    sp.add_argument("--fx-no-ack", nargs="*", type=int, metavar="IDX",
+                    help="panne simulée : /mapa/fx/state ne confirme jamais (tous les nœuds, ou ceux listés)")
+    sp.add_argument("--fx-reduction", type=float, default=4.0, metavar="DB",
+                    help="réduction maximale du limiteur simulée quand il est actif (défaut 4 dB, 0 = aucune)")
     sp.set_defaults(func=cmd_simulate)
 
     sp = sub.add_parser("sniff", help="affiche les messages OSC reçus")
@@ -437,8 +617,22 @@ def main():
     sp.add_argument("node", help="IP du nœud")
     sp.set_defaults(func=cmd_files)
 
+    sp = sub.add_parser("fx", help="lit les effets (0.2.5+) ; --config applique un JSON complet, app maître fermée")
+    sp.add_argument("node", help="IP du nœud")
+    sp.add_argument("--config", help="fichier JSON reprenant les champs de GET /fx")
+    sp.set_defaults(func=cmd_fx)
+
+    sp = sub.add_parser("wifi", help="change le réseau Wi-Fi d'un nœud (mémorisé, puis redémarrage)")
+    sp.add_argument("node", help="IP du nœud (192.168.4.1 sur son point d'accès de secours)")
+    sp.add_argument("ssid")
+    sp.add_argument("password", nargs="?", default="", help="vide = réseau ouvert")
+    sp.set_defaults(func=cmd_wifi)
+
     ns = p.parse_args()
-    ns.func(ns)
+    try:
+        ns.func(ns)
+    except (OSError, ValueError) as exc:
+        p.exit(1, f"Erreur : {exc}\n")
 
 
 if __name__ == "__main__":

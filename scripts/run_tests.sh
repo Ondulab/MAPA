@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests hôte (Mac) du code portable : codec OSC partagé, filtre de synchro,
-# décodeur WAV du firmware, compatibilité OSC Python <-> C.
+# décodeur WAV du firmware, compatibilité OSC Python <-> C, console et flash USB.
 # Usage: ./scripts/run_tests.sh
 set -e
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,4 +42,37 @@ int main(int argc, char **argv) {
 C
 cc "${CFLAGS[@]}" -I"$ROOT/protocol" "$OUT/cmp.c" "$ROOT/protocol/mapa_osc.c" -o "$OUT/cmp"
 "$OUT/cmp" "$OUT/py.bin"
-echo "Tous les tests passent."
+
+echo "== configuration Wi-Fi et console USB"
+cc "${CFLAGS[@]}" -I"$ROOT/protocol" -I"$ROOT/firmware/node/main" \
+   "$ROOT/firmware/node/test/test_config_file.c" "$ROOT/firmware/node/main/config_file.c" \
+   "$ROOT/protocol/mapa_config.c" -o "$OUT/config_file"
+"$OUT/config_file" "$OUT"
+cc "${CFLAGS[@]}" -I"$ROOT/protocol" "$ROOT/protocol/test/test_mapa_config.c" \
+   "$ROOT/protocol/mapa_config.c" -o "$OUT/config"
+"$OUT/config"
+cc "${CFLAGS[@]}" -I"$ROOT/protocol" -c "$ROOT/protocol/mapa_config.c" -o "$OUT/config.o"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+    -I"$ROOT/protocol" -I"$ROOT/app/source" "$ROOT/app/test/serial_wifi_probe.cpp" \
+    "$ROOT/app/source/nodes/SerialWifi.cpp" "$OUT/config.o" -o "$OUT/serial_wifi_probe"
+python3 -I "$ROOT/tools/test_mapa_usb.py" "$OUT/serial_wifi_probe"
+echo "== flash USB (bootloader ROM ESP32 simulé)"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+    -I"$ROOT/app/source" "$ROOT/app/test/serial_flasher_probe.cpp" \
+    "$ROOT/app/source/nodes/SerialFlasher.cpp" -o "$OUT/serial_flasher_probe"
+python3 -I "$ROOT/app/test/test_serial_flasher.py" "$OUT/serial_flasher_probe"
+echo "== effets audio et protocole FX"
+cc "${CFLAGS[@]}" -I"$ROOT/protocol" -I"$ROOT/firmware/node/main" \
+    "$ROOT/firmware/node/test/test_audio_fx.c" "$ROOT/firmware/node/main/audio_fx.c" \
+    "$ROOT/protocol/mapa_fx.c" "$ROOT/protocol/mapa_osc.c" -lm -o "$OUT/fx"
+python3 -I - "$ROOT/tools" "$OUT/fx.bin" <<'PY'
+import sys
+sys.path.insert(0,sys.argv[1])
+import mapa_cli
+c=dict(enabled=1,hpf_hz=80,lpf_hz=12000,eq=[[120,0,.7071],[1000,-3,1],[6000,0,.7071]],
+       limiter=1,ceiling_db=-1,release_ms=100,delay=1,delay_ms=250,feedback=.35,mix=.25,tone_hz=5000,
+       reverb=1,reverb_decay=3.25,reverb_damping=.45,reverb_mix=.2,reverb_predelay=15,eq_on=0,filters_on=1,modules=31)
+with open(sys.argv[2],'wb') as f:f.write(mapa_cli.fx_packet(c,987))
+PY
+"$OUT/fx" "$OUT/fx.bin"
+echo "Tous les tests passent (USB et effets inclus)."
