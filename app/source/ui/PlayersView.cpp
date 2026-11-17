@@ -8,7 +8,7 @@ using namespace MapaTheme;
 
 namespace
 {
-constexpr int kNameW = 140, kCellH = 66, kEditorW = 320;
+constexpr int kNameW = 140, kCellH = 66, kEditorW = 360;
 int kCellW = 120; // ajusté à la largeur disponible (8 colonnes visibles si possible)
 
 juce::String shortMode (int m)
@@ -134,7 +134,7 @@ public:
         auto inner = cell.reduced (6);
         auto top = inner.removeFromTop (22);
         const auto play = top.removeFromLeft (22);
-        g.setColour (stateColour (st));
+        g.setColour (p.isSequence() && st == 2 ? kViolet : stateColour (st));
         g.fillRoundedRectangle (play.toFloat(), 3.0f);
         g.setColour (st == 0 ? kTextMuted : juce::Colours::black);
         g.setFont (juce::FontOptions (kFontSmall, juce::Font::bold));
@@ -142,7 +142,8 @@ public:
         top.removeFromLeft (6);
         g.setColour (kText);
         g.setFont (juce::FontOptions (kFontSmall));
-        g.drawText (p.file, top, juce::Justification::centredLeft, true);
+        g.drawText (p.isSequence() ? "✱ Séquence"_u8 + (st != 0 && n.playerStep[(size_t) s] >= 0 ? " · étape "_u8 + juce::String (n.playerStep[(size_t) s] + 1) : juce::String())
+                                   : p.file, top, juce::Justification::centredLeft, true);
 
         inner.removeFromTop (5);
         auto bar = inner.removeFromTop (4);
@@ -157,7 +158,8 @@ public:
         }
         inner.removeFromTop (5);
         juce::StringArray badges;
-        badges.add (shortMode (p.mode));
+        badges.add (p.isSequence() ? juce::String ("SÉQUENCE"_u8) : shortMode (p.mode));
+        if (p.autostart) badges.add ("AUTO");
         if (p.loop) badges.add ("↻"_u8);
         if (std::abs (p.speed - 1.0f) > 0.005f) badges.add ("×" + juce::String (p.speed, 2).replaceCharacter ('.', ','));
         if (p.synced) badges.add ("SYNC");
@@ -238,6 +240,445 @@ private:
 };
 
 // =============================================================================
+// Éditeur de séquence (blocs) — plan 0.3, lot 4
+// =============================================================================
+class SequenceEditor : public juce::Component
+{
+public:
+    std::function<void (const juce::var&)> onChange; // nouvelle séquence { seed, steps }
+    std::function<std::vector<FileSyncService::LibraryItem>()> library;
+
+    SequenceEditor()
+    {
+        const char* adds[] = { "+ Jouer", "+ Attendre", "+ Choisir", "+ Répéter", "+ Parfois" };
+        const char* ops[] = { "play", "wait", "choose", "repeat", "maybe" };
+        for (int k = 0; k < 5; ++k)
+        {
+            addButtons[k].setButtonText (juce::String::fromUTF8 (adds[k]));
+            addButtons[k].onClick = [this, op = juce::String (ops[k])] { addStep (op); };
+            addAndMakeVisible (addButtons[k]);
+        }
+        upButton.setButtonText ("Monter"); downButton.setButtonText ("Descendre"); deleteButton.setButtonText ("Supprimer le bloc");
+        upButton.onClick = [this] { move (-1); };
+        downButton.onClick = [this] { move (1); };
+        deleteButton.onClick = [this] { remove(); };
+        for (auto* b : { &upButton, &downButton, &deleteButton }) addAndMakeVisible (b);
+        seedButton.setButtonText ("Hasard rejouable (graine fixe)"_u8);
+        seedButton.setTooltip ("Coché : la même graine rejoue le même déroulé ; décoché : nouveau tirage à chaque départ"_u8);
+        seedButton.onClick = [this] {
+            seq.getDynamicObject()->setProperty ("seed", seedButton.getToggleState() ? (int) juce::Random::getSystemRandom().nextInt ({ 1, 1000000 }) : 0);
+            commit();
+        };
+        addAndMakeVisible (seedButton);
+    }
+
+    void setSequence (const juce::var& s, int currentStep)
+    {
+        const bool changed = juce::JSON::toString (s) != juce::JSON::toString (seq);
+        current = currentStep;
+        if (! changed) { repaint(); return; }
+        seq = juce::JSON::parse (juce::JSON::toString (s));
+        if (! seq.isObject()) seq = juce::var (new juce::DynamicObject());
+        if (! seq.getProperty ("steps", {}).isArray()) seq.getDynamicObject()->setProperty ("steps", juce::Array<juce::var>());
+        seedButton.setToggleState ((int) seq.getProperty ("seed", 0) != 0, juce::dontSendNotification);
+        flatten();
+        buildProps();
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        using namespace MapaTheme;
+        g.setColour (kBg);
+        g.fillRoundedRectangle (listArea.toFloat(), kRadius);
+        g.setFont (juce::FontOptions (kFontSmall));
+        int y = listArea.getY() + 4;
+        for (int i = 0; i < (int) rows.size(); ++i)
+        {
+            const auto& r = rows[(size_t) i];
+            auto line = juce::Rectangle<int> (listArea.getX() + 4 + 14 * r.depth, y, listArea.getWidth() - 8 - 14 * r.depth, 20);
+            if (line.getBottom() > listArea.getBottom()) break;
+            const bool sel = r.path == selected, now = r.order == current;
+            g.setColour (now ? kHandle.withAlpha (.18f) : kPanel);
+            g.fillRoundedRectangle (line.toFloat(), 3.0f);
+            g.setColour (opColour (r.op));
+            g.fillRect (line.removeFromLeft (3));
+            if (sel)
+            {
+                g.setColour (kHandle);
+                g.drawRoundedRectangle (line.toFloat().expanded (3, 0), 3.0f, 1.0f);
+            }
+            g.setColour (kText);
+            g.drawText (summary (r.step), line.reduced (6, 0), juce::Justification::centredLeft, true);
+            y += 22;
+        }
+        if (rows.empty())
+        {
+            g.setColour (kHint);
+            g.drawText ("Séquence vide : ajoutez des blocs ci-dessus."_u8, listArea, juce::Justification::centred);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        seedButton.setBounds (r.removeFromTop (MapaTheme::kControlH));
+        auto bar = r.removeFromTop (MapaTheme::kControlH);
+        const int w = bar.getWidth() / 5;
+        for (auto& b : addButtons) b.setBounds (bar.removeFromLeft (w).reduced (1, 0));
+        r.removeFromTop (2);
+        auto actions = r.removeFromTop (MapaTheme::kControlH);
+        const int a = actions.getWidth() / 3;
+        for (auto* b : { &upButton, &downButton, &deleteButton }) b->setBounds (actions.removeFromLeft (a).reduced (1, 0));
+        r.removeFromTop (4);
+        propsArea = r.removeFromBottom (4 * (MapaTheme::kControlH + 2));
+        listArea = r.withTrimmedBottom (4);
+        layoutProps();
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! listArea.contains (e.getPosition())) return;
+        const int i = (e.y - listArea.getY() - 4) / 22;
+        if (i >= 0 && i < (int) rows.size()) { selected = rows[(size_t) i].path; buildProps(); repaint(); }
+    }
+
+private:
+    struct Row { std::vector<int> path; int depth, order; juce::String op; juce::var step; };
+
+    static juce::Colour opColour (const juce::String& op)
+    {
+        return op == "play" ? MapaTheme::kHandle : op == "wait" ? MapaTheme::kHint : MapaTheme::kCyan;
+    }
+
+    static juce::String range (const juce::var& v, const juce::String& unit, double scale = 1.0, int decimals = 1)
+    {
+        auto f = [&] (double x) { return juce::String (x * scale, decimals).replaceCharacter ('.', ','); };
+        if (v.isArray() && v.size() == 2)
+            return (double) v[0] == (double) v[1] ? f (v[0]) + unit : f (v[0]) + juce::String::fromUTF8 (" à ") + f (v[1]) + unit;
+        return v.isVoid() ? juce::String() : f (v) + unit;
+    }
+
+    static juce::String summary (const juce::var& st)
+    {
+        const auto op = st.getProperty ("op", "").toString();
+        if (op == "play")
+        {
+            const auto f = st.getProperty ("file", "").toString();
+            return juce::String::fromUTF8 ("JOUER  ") + (f.isEmpty() ? juce::String::fromUTF8 ("le fichier choisi") : f)
+                   + juce::String::fromUTF8 (" · vitesse ") + (st.hasProperty ("speed") ? range (st["speed"], "", 1.0, 2) : "1")
+                   + juce::String::fromUTF8 (" · gain ") + (st.hasProperty ("gain_db") ? range (st["gain_db"], " dB") : "0 dB");
+        }
+        if (op == "wait") return juce::String::fromUTF8 ("ATTENDRE  ") + range (st.getProperty ("ms", 1000), " s", 0.001);
+        if (op == "choose")
+        {
+            juce::StringArray names;
+            if (auto* fs = st.getProperty ("files", {}).getArray())
+                for (int i = 0; i < fs->size(); ++i)
+                {
+                    const int w = (int) st.getProperty ("weights", {})[i];
+                    names.add ((*fs)[i].toString() + (w > 1 ? juce::String::fromUTF8 (" ×") + juce::String (w) : juce::String()));
+                }
+            const auto m = st.getProperty ("mode", "random").toString();
+            const auto mode = m == "norepeat" ? "au hasard, sans redire le dernier" : m == "order" ? "dans l'ordre" : m == "weighted" ? "au hasard pondéré" : "au hasard";
+            return juce::String::fromUTF8 ("CHOISIR  ") + juce::String::fromUTF8 (mode) + " : " + names.joinIntoString (", ");
+        }
+        if (op == "repeat")
+        {
+            const int n = (int) st.getProperty ("count", 0);
+            return juce::String::fromUTF8 ("RÉPÉTER  ") + (n == 0 ? juce::String::fromUTF8 ("sans fin") : juce::String (n) + " fois");
+        }
+        if (op == "maybe") return juce::String::fromUTF8 ("PARFOIS  ") + juce::String (juce::roundToInt ((double) st.getProperty ("p", 0.5) * 100)) + " %";
+        return op;
+    }
+
+    void flatten()
+    {
+        rows.clear();
+        int order = 0;
+        std::function<void (const juce::var&, std::vector<int>, int)> walk = [&] (const juce::var& steps, std::vector<int> prefix, int depth) {
+            if (auto* a = steps.getArray())
+                for (int i = 0; i < a->size(); ++i)
+                {
+                    auto path = prefix;
+                    path.push_back (i);
+                    const auto& st = (*a)[i];
+                    rows.push_back ({ path, depth, order++, st.getProperty ("op", "").toString(), st });
+                    walk (st.getProperty ("body", {}), path, depth + 1);
+                }
+        };
+        walk (seq.getProperty ("steps", {}), {}, 0);
+        bool found = false;
+        for (const auto& r : rows) found |= r.path == selected;
+        if (! found) selected = rows.empty() ? std::vector<int> {} : rows.front().path;
+    }
+
+    // tableau qui contient l'élément `path` (racine ou corps d'un bloc), et l'élément lui-même
+    juce::Array<juce::var>* container (const std::vector<int>& path)
+    {
+        juce::var node = seq;
+        juce::Array<juce::var>* arr = seq.getProperty ("steps", {}).getArray();
+        for (size_t k = 0; k + 1 < path.size(); ++k)
+        {
+            if (arr == nullptr || path[k] >= arr->size()) return nullptr;
+            node = (*arr)[path[k]];
+            if (! node.getProperty ("body", {}).isArray()) node.getDynamicObject()->setProperty ("body", juce::Array<juce::var>());
+            arr = node.getProperty ("body", {}).getArray();
+        }
+        return arr;
+    }
+
+    juce::var selectedStep()
+    {
+        auto* arr = container (selected);
+        return arr != nullptr && ! selected.empty() && selected.back() < arr->size() ? (*arr)[selected.back()] : juce::var();
+    }
+
+    void addStep (const juce::String& op)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("op", op);
+        if (op == "wait") o->setProperty ("ms", juce::Array<juce::var> { 4000, 12000 });
+        if (op == "repeat") { o->setProperty ("count", 0); o->setProperty ("body", juce::Array<juce::var>()); }
+        if (op == "maybe") { o->setProperty ("p", 0.3); o->setProperty ("body", juce::Array<juce::var>()); }
+        if (op == "choose") { o->setProperty ("mode", "norepeat"); o->setProperty ("files", juce::Array<juce::var>()); }
+        const juce::var step (o);
+        // dans le bloc sélectionné s'il en contient (Répéter, Parfois), sinon juste après lui
+        const auto sel = selectedStep();
+        std::vector<int> path;
+        if (sel.getProperty ("body", {}).isArray())
+        {
+            sel.getProperty ("body", {}).getArray()->add (step);
+            path = selected;
+            path.push_back (sel.getProperty ("body", {}).size() - 1);
+        }
+        else
+        {
+            auto* arr = selected.empty() ? seq.getProperty ("steps", {}).getArray() : container (selected);
+            const int at = selected.empty() ? (arr != nullptr ? arr->size() : 0) : selected.back() + 1;
+            if (arr != nullptr) arr->insert (at, step);
+            path = selected.empty() ? std::vector<int> { at } : selected;
+            if (! selected.empty()) path.back() = at;
+        }
+        selected = path;
+        commit();
+    }
+
+    void move (int d)
+    {
+        auto* arr = container (selected);
+        if (arr == nullptr || selected.empty()) return;
+        const int i = selected.back(), j = i + d;
+        if (j < 0 || j >= arr->size()) return;
+        arr->swap (i, j);
+        selected.back() = j;
+        commit();
+    }
+
+    void remove()
+    {
+        auto* arr = container (selected);
+        if (arr == nullptr || selected.empty() || selected.back() >= arr->size()) return;
+        arr->remove (selected.back());
+        if (selected.back() > 0) selected.back()--;
+        else selected.pop_back();
+        commit();
+    }
+
+    void commit()
+    {
+        flatten();
+        buildProps();
+        repaint();
+        if (onChange) onChange (seq);
+    }
+
+    // --- réglages du bloc sélectionné
+    void clearProps()
+    {
+        for (auto& c : props) removeChildComponent (c.get());
+        props.clear();
+    }
+
+    juce::Slider& addSlider (const juce::String& name, double lo, double hi, double step, double value, const juce::String& suffix,
+                             std::function<void (double)> set, double skewMid = 0)
+    {
+        auto s = std::make_unique<juce::Slider> (juce::Slider::LinearBar, juce::Slider::TextBoxLeft);
+        s->setRange (lo, hi, step);
+        if (skewMid > 0) s->setSkewFactorFromMidPoint (skewMid);
+        s->setValue (value, juce::dontSendNotification);
+        const int decimals = step < 0.05 ? 2 : step < 1 ? 1 : 0;
+        s->textFromValueFunction = [name, suffix, decimals] (double v) { return name + " : " + juce::String (v, decimals).replaceCharacter ('.', ',') + suffix; };
+        s->valueFromTextFunction = [] (const juce::String& t) { return t.fromLastOccurrenceOf (":", false, false).replaceCharacter (',', '.').getDoubleValue(); };
+        s->updateText();
+        auto* raw = s.get();
+        auto apply = [this, raw, set] { set (raw->getValue()); commitQuiet(); };
+        s->onDragEnd = apply;
+        s->onValueChange = [raw, apply] { if (! raw->isMouseButtonDown()) apply(); };
+        addAndMakeVisible (*s);
+        props.push_back (std::move (s));
+        return *raw;
+    }
+
+    void commitQuiet()
+    {
+        flatten();
+        repaint();
+        if (onChange) onChange (seq);
+    }
+
+    void addButton (const juce::String& text, std::function<void()> click)
+    {
+        auto b = std::make_unique<juce::TextButton> (text);
+        b->onClick = std::move (click);
+        addAndMakeVisible (*b);
+        props.push_back (std::move (b));
+    }
+
+    static juce::var pair (double a, double b) { return juce::Array<juce::var> { a, b }; }
+
+    void buildProps()
+    {
+        clearProps();
+        auto st = selectedStep();
+        if (! st.isObject()) { layoutProps(); return; }
+        auto* o = st.getDynamicObject();
+        const auto op = st.getProperty ("op", "").toString();
+        auto lo = [&] (const char* key, double def) { const auto v = st.getProperty (key, def); return v.isArray() ? (double) v[0] : (double) v; };
+        auto hi = [&] (const char* key, double def) { const auto v = st.getProperty (key, def); return v.isArray() ? (double) v[1] : (double) v; };
+        if (op == "play")
+        {
+            auto box = std::make_unique<juce::ComboBox>();
+            box->addItem ("Le fichier choisi (bloc Choisir)"_u8, 1);
+            const auto lib = library ? library() : std::vector<FileSyncService::LibraryItem> {};
+            for (int i = 0; i < (int) lib.size(); ++i)
+            {
+                box->addItem (lib[(size_t) i].name, i + 2);
+                if (lib[(size_t) i].name == st.getProperty ("file", "").toString()) box->setSelectedId (i + 2, juce::dontSendNotification);
+            }
+            if (box->getSelectedId() == 0) box->setSelectedId (1, juce::dontSendNotification);
+            auto* raw = box.get();
+            box->onChange = [this, o, raw] { o->setProperty ("file", raw->getSelectedId() > 1 ? raw->getText() : juce::String()); commitQuiet(); };
+            addAndMakeVisible (*box);
+            props.push_back (std::move (box));
+            addSlider ("Vitesse min", 0.25, 2.0, 0.01, lo ("speed", 1), "", [o] (double v) { o->setProperty ("speed", pair (v, juce::jmax (v, (double) o->getProperty ("speed")[1]))); }, 1.0);
+            addSlider ("Vitesse max", 0.25, 2.0, 0.01, hi ("speed", 1), "", [o] (double v) { o->setProperty ("speed", pair (juce::jmin (v, (double) o->getProperty ("speed")[0]), v)); }, 1.0);
+            addSlider ("Gain min", -40.0, 12.0, 0.5, lo ("gain_db", 0), " dB", [o] (double v) { o->setProperty ("gain_db", pair (v, juce::jmax (v, (double) o->getProperty ("gain_db")[1]))); });
+            addSlider ("Gain max", -40.0, 12.0, 0.5, hi ("gain_db", 0), " dB", [o] (double v) { o->setProperty ("gain_db", pair (juce::jmin (v, (double) o->getProperty ("gain_db")[0]), v)); });
+            if (! st.getProperty ("speed", {}).isArray()) o->setProperty ("speed", pair (lo ("speed", 1), hi ("speed", 1)));
+            if (! st.getProperty ("gain_db", {}).isArray()) o->setProperty ("gain_db", pair (lo ("gain_db", 0), hi ("gain_db", 0)));
+            addSlider ("Fondu d'entrée"_u8, 0, 10000, 10, (double) st.getProperty ("fade_in_ms", 0), " ms", [o] (double v) { o->setProperty ("fade_in_ms", (int) v); }, 1000);
+            addSlider ("Fondu de sortie", 0, 10000, 10, (double) st.getProperty ("fade_out_ms", 0), " ms", [o] (double v) { o->setProperty ("fade_out_ms", (int) v); }, 1000);
+        }
+        else if (op == "wait")
+        {
+            addSlider ("Au moins", 0, 600, 0.1, lo ("ms", 1000) / 1000.0, " s", [o] (double v) {
+                const double h = juce::jmax (v, (double) o->getProperty ("ms")[1] / 1000.0);
+                o->setProperty ("ms", pair (v * 1000.0, h * 1000.0)); }, 30);
+            addSlider ("Au plus", 0, 600, 0.1, hi ("ms", 1000) / 1000.0, " s", [o] (double v) {
+                const double l = juce::jmin (v, (double) o->getProperty ("ms")[0] / 1000.0);
+                o->setProperty ("ms", pair (l * 1000.0, v * 1000.0)); }, 30);
+            if (! st.getProperty ("ms", {}).isArray()) o->setProperty ("ms", pair (lo ("ms", 1000), hi ("ms", 1000)));
+        }
+        else if (op == "choose")
+        {
+            auto box = std::make_unique<juce::ComboBox>();
+            const char* modes[] = { "Au hasard", "Au hasard, sans redire le dernier", "Dans l'ordre", "Au hasard pondéré" };
+            const char* keys[] = { "random", "norepeat", "order", "weighted" };
+            for (int m = 0; m < 4; ++m)
+            {
+                box->addItem (juce::String::fromUTF8 (modes[m]), m + 1);
+                if (st.getProperty ("mode", "random").toString() == keys[m]) box->setSelectedId (m + 1, juce::dontSendNotification);
+            }
+            auto* raw = box.get();
+            box->onChange = [this, o, raw] {
+                const char* k[] = { "random", "norepeat", "order", "weighted" };
+                o->setProperty ("mode", k[juce::jlimit (0, 3, raw->getSelectedId() - 1)]);
+                commitQuiet();
+            };
+            addAndMakeVisible (*box);
+            props.push_back (std::move (box));
+            addButton ("Fichiers…"_u8, [this, o] {
+                juce::PopupMenu m;
+                const auto lib = library ? library() : std::vector<FileSyncService::LibraryItem> {};
+                juce::StringArray chosen;
+                if (auto* fs = o->getProperty ("files").getArray()) for (const auto& f : *fs) chosen.add (f.toString());
+                for (int i = 0; i < (int) lib.size(); ++i)
+                    m.addItem (i + 1, lib[(size_t) i].name, true, chosen.contains (lib[(size_t) i].name));
+                m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, o, lib] (int id) {
+                    if (id <= 0) return;
+                    const auto name = lib[(size_t) (id - 1)].name;
+                    juce::Array<juce::var> files, weights;
+                    if (auto* fs = o->getProperty ("files").getArray()) files = *fs;
+                    if (auto* ws = o->getProperty ("weights").getArray()) weights = *ws;
+                    const int at = files.indexOf (name);
+                    if (at >= 0) { files.remove (at); if (at < weights.size()) weights.remove (at); }
+                    else if (files.size() < PB_SEQ_FILES) { files.add (name); weights.add (1); }
+                    o->setProperty ("files", files);
+                    o->setProperty ("weights", weights);
+                    commit();
+                });
+            });
+            addButton ("Poids…", [this, o] {
+                juce::PopupMenu m;
+                if (auto* fs = o->getProperty ("files").getArray())
+                    for (int i = 0; i < fs->size(); ++i)
+                    {
+                        juce::PopupMenu w;
+                        for (int k = 1; k <= 5; ++k)
+                            w.addItem (100 * (i + 1) + k, juce::String::fromUTF8 ("×") + juce::String (k), true, (int) o->getProperty ("weights")[i] == k);
+                        m.addSubMenu ((*fs)[i].toString(), w);
+                    }
+                m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, o] (int id) {
+                    if (id < 100) return;
+                    juce::Array<juce::var> weights;
+                    if (auto* ws = o->getProperty ("weights").getArray()) weights = *ws;
+                    const int i = id / 100 - 1, k = id % 100;
+                    while (weights.size() <= i) weights.add (1);
+                    weights.set (i, k);
+                    o->setProperty ("weights", weights);
+                    o->setProperty ("mode", "weighted");
+                    commit();
+                });
+            });
+        }
+        else if (op == "repeat")
+            addSlider ("Fois (0 = sans fin)", 0, 100, 1, (double) st.getProperty ("count", 0), "", [o] (double v) { o->setProperty ("count", (int) v); });
+        else if (op == "maybe")
+            addSlider ("Probabilité"_u8, 0, 100, 1, (double) st.getProperty ("p", 0.5) * 100.0, " %", [o] (double v) { o->setProperty ("p", v / 100.0); });
+        layoutProps();
+    }
+
+    void layoutProps()
+    {
+        auto r = propsArea;
+        const int h = MapaTheme::kControlH;
+        for (size_t i = 0; i < props.size(); ++i)
+        {
+            auto row = r.removeFromTop (h);
+            r.removeFromTop (2);
+            // deux réglages par ligne quand il y en a beaucoup
+            if (props.size() > 4 && i + 1 < props.size())
+            {
+                props[i]->setBounds (row.removeFromLeft (row.getWidth() / 2).reduced (1, 0));
+                props[++i]->setBounds (row.reduced (1, 0));
+            }
+            else
+                props[i]->setBounds (row);
+        }
+    }
+
+    juce::var seq;
+    std::vector<Row> rows;
+    std::vector<int> selected;
+    int current = -1;
+    juce::TextButton addButtons[5], upButton, downButton, deleteButton;
+    juce::ToggleButton seedButton;
+    juce::Rectangle<int> listArea, propsArea;
+    std::vector<std::unique_ptr<juce::Component>> props;
+};
+
+// =============================================================================
 // Éditeur du lecteur sélectionné
 // =============================================================================
 class PlayersView::Editor : public juce::Component, private juce::ChangeListener
@@ -280,6 +721,38 @@ public:
         for (auto* s : { &fadeIn, &fadeOut })
             s->setSkewFactorFromMidPoint (1000.0);
 
+        for (auto* b : { &kindFile, &kindSeq })
+        {
+            b->setRadioGroupId (42);
+            b->setClickingTogglesState (true);
+            addChildComponent (*b);
+        }
+        kindFile.onClick = [this] {
+            if (loading || ! kindFile.getToggleState()) return;
+            edit ([] (PlayerSlot& p) { p.sequence = juce::var(); });
+            reload();
+        };
+        kindSeq.onClick = [this] {
+            if (loading || ! kindSeq.getToggleState()) return;
+            edit ([] (PlayerSlot& p) {
+                if (! p.isSequence())
+                {
+                    auto* o = new juce::DynamicObject();
+                    o->setProperty ("seed", 0);
+                    o->setProperty ("steps", juce::Array<juce::var>());
+                    p.sequence = juce::var (o);
+                }
+            });
+            reload();
+        };
+        kindSeq.setTooltip ("Programme en blocs : jouer, attendre, choisir au hasard, répéter, parfois ; tourne dans l'oiseau"_u8);
+        autostartButton.setButtonText ("Démarrage autonome"_u8);
+        autostartButton.setTooltip ("L'oiseau lance ce lecteur seul à l'allumage, même sans Mac (installation)"_u8);
+        autostartButton.onClick = [this] { if (! loading) edit ([this] (PlayerSlot& p) { p.autostart = autostartButton.getToggleState(); }); };
+        addChildComponent (autostartButton);
+        seqEditor.library = [this] { return ctx.files.library(); };
+        seqEditor.onChange = [this] (const juce::var& seqVar) { edit ([seqVar] (PlayerSlot& p) { p.sequence = seqVar; }); };
+        addChildComponent (seqEditor);
         headphones.setButtonText ("Pré-écoute au casque"_u8);
         headphones.setTooltip ("Les boutons ci-dessous jouent ce lecteur sur le Mac (même moteur que l'oiseau), pas sur l'oiseau"_u8);
         headphones.onClick = [this] {
@@ -304,6 +777,14 @@ public:
 
     ~Editor() override { thumb.removeChangeListener (this); }
 
+    /** Étape de séquence en cours, remontée par l'oiseau (surlignée dans l'éditeur). */
+    void refreshStep()
+    {
+        if (! seqMode) return;
+        if (const auto n = node(); n.has_value() && slot >= 0)
+            seqEditor.setSequence (n->players[(size_t) slot].sequence, n->playerStep[(size_t) slot]);
+    }
+
     void show (const juce::String& m, int s)
     {
         mac = m;
@@ -321,12 +802,22 @@ public:
         fileBox.clear (juce::dontSendNotification);
         if (! ok)
         {
+            seqEditor.setVisible (false);
             thumb.setSource (nullptr);
             loading = false;
             repaint();
             return;
         }
         const auto& p = n->players[(size_t) slot];
+        seqMode = p.isSequence();
+        kindFile.setToggleState (! seqMode, juce::dontSendNotification);
+        kindSeq.setToggleState (seqMode, juce::dontSendNotification);
+        autostartButton.setToggleState (p.autostart, juce::dontSendNotification);
+        for (auto* c : std::initializer_list<juce::Component*> { &fileBox, &loopButton, &xfade, &speed, &fadeIn, &fadeOut, &syncedButton })
+            c->setVisible (! seqMode);
+        for (auto& b : modeButtons) b.setVisible (! seqMode);
+        seqEditor.setVisible (seqMode);
+        if (seqMode) seqEditor.setSequence (p.sequence, n->playerStep[(size_t) slot]);
         const auto lib = ctx.files.library();
         int id = 1, selected = 0;
         for (const auto& item : lib)
@@ -382,6 +873,8 @@ public:
         g.drawText (n->displayName() + " · lecteur "_u8 + juce::String (slot + 1), title.withTrimmedLeft (4),
                     juce::Justification::centredLeft, true);
 
+        if (seqMode)
+            return; // l'éditeur de séquence se dessine lui-même
         // forme d'onde, bornes et position
         g.setColour (kBg);
         g.fillRoundedRectangle (waveArea.toFloat(), kRadius);
@@ -435,6 +928,32 @@ public:
         auto r = getLocalBounds().reduced (kPad);
         titleArea = r.removeFromTop (kControlH);
         r.removeFromTop (kGap);
+        {
+            auto kinds = r.removeFromTop (kControlH);
+            kindFile.setBounds (kinds.removeFromLeft (kinds.getWidth() / 2));
+            kindSeq.setBounds (kinds);
+            r.removeFromTop (kGap);
+        }
+        if (seqMode)
+        {
+            auto row = r.removeFromTop (kControlH);
+            autostartButton.setBounds (row.removeFromLeft (row.getWidth() / 2));
+            groupBox.setBounds (row.withTrimmedLeft (kGap));
+            r.removeFromTop (kGap);
+            gain.setBounds (r.removeFromTop (kControlH));
+            r.removeFromTop (kGap);
+            auto tr = r.removeFromBottom (kControlH);
+            const int tw = tr.getWidth() / 4;
+            for (int k = 0; k < 4; ++k)
+                transport[k].setBounds (tr.removeFromLeft (k == 3 ? tr.getWidth() : tw).reduced (2, 0));
+            r.removeFromBottom (kGap);
+            headphones.setBounds (r.removeFromBottom (kControlH));
+            r.removeFromBottom (kGap);
+            seqEditor.setBounds (r);
+            waveArea = hintArea = pitchArea = {};
+            return;
+        }
+        autostartButton.setBounds ({});
         fileBox.setBounds (r.removeFromTop (kControlH));
         r.removeFromTop (kGap);
         waveArea = r.removeFromTop (72);
@@ -514,7 +1033,8 @@ private:
 
     std::vector<juce::Component*> allControls()
     {
-        std::vector<juce::Component*> v { &fileBox, &syncedButton, &loopButton, &groupBox, &gain, &speed, &fadeIn, &fadeOut, &xfade, &headphones };
+        std::vector<juce::Component*> v { &fileBox, &syncedButton, &loopButton, &groupBox, &gain, &speed, &fadeIn, &fadeOut, &xfade, &headphones,
+                                          &kindFile, &kindSeq, &autostartButton };
         for (auto& b : modeButtons) v.push_back (&b);
         for (auto& b : transport) v.push_back (&b);
         return v;
@@ -621,7 +1141,10 @@ private:
     int dragHandle = -1;
     juce::ComboBox fileBox, groupBox;
     juce::TextButton modeButtons[4];
-    juce::ToggleButton syncedButton, loopButton, headphones;
+    juce::ToggleButton syncedButton, loopButton, headphones, autostartButton;
+    juce::TextButton kindFile { "Fichier" }, kindSeq { "Séquence"_u8 };
+    SequenceEditor seqEditor;
+    bool seqMode = false;
     bool previewPaused = false;
     juce::Slider gain, speed, fadeIn, fadeOut, xfade;
     juce::TextButton transport[4];
@@ -658,6 +1181,7 @@ void PlayersView::timerCallback()
 {
     grid->refresh();
     editor->setEnabled (! ctx.showMode); // mode Spectacle : réglages verrouillés, pads toujours jouables
+    editor->refreshStep();
     editor->repaint();
 }
 

@@ -194,7 +194,7 @@ static void send_voices(void)
 {
     pb_status_t st;
     audio_status(&st);
-    mapa_osc_arg_t args[7 + 2 * MAPA_PLAYERS];
+    mapa_osc_arg_t args[7 + 3 * MAPA_PLAYERS];
     int n = 0;
     args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.transport_rev};
     args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.trig_rev};
@@ -207,6 +207,8 @@ static void send_voices(void)
         args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.player_state[p]};
         args[n++] = (mapa_osc_arg_t){.type = 'h', .v.h = st.player_pos[p]};
     }
+    for (int p = 0; p < MAPA_PLAYERS; ++p) /* étape de séquence en cours, -1 sinon (ajout en fin : lu par indice) */
+        args[n++] = (mapa_osc_arg_t){.type = 'i', .v.i = st.player_step[p]};
     uint8_t buf[512];
     const int len = mapa_osc_build_argv(buf, sizeof buf, MAPA_OSC_VOICES, args, n);
     if (len > 0)
@@ -318,7 +320,7 @@ static void net_task(void *arg)
 
     uint8_t buf[1500];
     int64_t next_hello = 0, next_sync = 0, next_meter = 0, next_stats = 0, next_retry = 0, next_fx = 0,
-            next_voices = 0;
+            next_voices = 0, next_fx_save = 0;
     for (;;) {
         struct sockaddr_in src;
         socklen_t sl = sizeof src;
@@ -361,6 +363,10 @@ static void net_task(void *arg)
             uint8_t packet[64];
             send_master(packet, mapa_osc_build(packet, sizeof packet, MAPA_OSC_FX_STATE, "ifi",
                         revision, (double)gain, (int32_t)render_us));
+        }
+        if (now >= next_fx_save) {
+            next_fx_save = now + 2000000;
+            audio_fx_save_if_changed(); /* effets sur la SD : un oiseau redémarré sans maître les retrouve */
         }
         if (net_master_online() && now >= next_voices) {
             next_voices = now + 100000;

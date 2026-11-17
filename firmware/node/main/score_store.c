@@ -8,6 +8,8 @@
 #include "audio_engine.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "file_integrity.h"
 #include "mbedtls/sha256.h"
 #include "score_json.h"
@@ -50,12 +52,30 @@ static bool write_file(store_kind_t kind, const char *json, size_t len)
 static int apply(store_kind_t kind, const char *json, size_t len, const char *sha, char *err, size_t errlen)
 {
     if (kind == STORE_PLAYERS) {
-        pb_player_def_t defs[PB_PLAYERS];
-        if (pb_players_parse(json, len, defs, err, errlen) != 0)
-            return -1;
-        audio_players_submit(defs);
-        snprintf(s_sha[kind], sizeof s_sha[kind], "%s", sha);
-        return 0;
+        /* séquences : ~20 Kio pour 8 lecteurs, jamais sur la pile de la tâche HTTP */
+        pb_player_def_t *defs = heap_caps_calloc(PB_PLAYERS, sizeof *defs, MALLOC_CAP_8BIT);
+        pb_sequence_t *seqs = heap_caps_calloc(PB_PLAYERS, sizeof *seqs, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!seqs)
+            seqs = calloc(PB_PLAYERS, sizeof *seqs);
+        int rc = -1;
+        if (!defs || !seqs)
+            snprintf(err, errlen, "mémoire insuffisante");
+        else if (pb_players_parse(json, len, defs, seqs, err, errlen) == 0) {
+            rc = -2;
+            for (int tries = 0; tries < 50 && rc != 0; ++tries) { /* les précédents s'appliquent au bloc suivant */
+                if (audio_players_submit(defs, seqs))
+                    rc = 0;
+                else
+                    vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            if (rc)
+                snprintf(err, errlen, "lecteurs précédents en cours de mise en place, réessayer");
+        }
+        free(defs);
+        free(seqs);
+        if (rc == 0)
+            snprintf(s_sha[kind], sizeof s_sha[kind], "%s", sha);
+        return rc;
     }
     pb_score_t *s = audio_score_acquire();
     if (!s) {

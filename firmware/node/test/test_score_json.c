@@ -56,7 +56,7 @@ static void test_players(void)
                      "\"xfade_ms\":40,\"gain_db\":-6,\"speed\":1,\"fade_out_ms\":200,\"mode\":\"retrigger\","
                      "\"start\":\"immediate\",\"group\":0},"
                      "{\"slot\":3,\"file\":\"bourdon.wav\",\"loop\":true,\"mode\":\"gate\",\"start\":\"synced\",\"group\":2}]}";
-    assert(pb_players_parse(ok, strlen(ok), defs, err, sizeof err) == 0);
+    assert(pb_players_parse(ok, strlen(ok), defs, NULL, err, sizeof err) == 0);
     assert(defs[0].defined && defs[0].mode == PB_MODE_RETRIGGER && defs[0].in == 19200 && defs[0].out == 237600);
     assert(!defs[0].synced && defs[0].fade_out_ms == 200 && fabsf(defs[0].gain - 0.501f) < 1e-3f);
     assert(defs[3].defined && defs[3].loop && defs[3].mode == PB_MODE_GATE && defs[3].synced && defs[3].group == 2);
@@ -71,15 +71,53 @@ static void test_players(void)
     };
     defs[0].defined = true;
     for (size_t k = 0; k < sizeof bad / sizeof bad[0]; ++k)
-        assert(pb_players_parse(bad[k], strlen(bad[k]), defs, err, sizeof err) == -1);
+        assert(pb_players_parse(bad[k], strlen(bad[k]), defs, NULL, err, sizeof err) == -1);
     assert(defs[0].defined && defs[3].defined); /* refus : définitions précédentes intactes */
     assert(pb_valid_file_name("a b é.wav") && !pb_valid_file_name(".hidden") && !pb_valid_file_name(""));
+}
+
+static pb_sequence_t seqs[PB_PLAYERS];
+
+static void test_sequences(void)
+{
+    pb_player_def_t defs[PB_PLAYERS];
+    const char *doc = "{\"format\":\"mapa-players\",\"version\":1,\"players\":[{\"slot\":2,\"autostart\":true,"
+        "\"sequence\":{\"seed\":4127,\"steps\":["
+        "{\"op\":\"repeat\",\"count\":0,\"body\":["
+          "{\"op\":\"choose\",\"mode\":\"norepeat\",\"files\":[\"merle_01.wav\",\"merle_02.wav\",\"merle_03.wav\"],\"weights\":[2,1,1]},"
+          "{\"op\":\"play\",\"speed\":[0.9,1.1],\"gain_db\":[-6,0]},"
+          "{\"op\":\"wait\",\"ms\":[20000,90000]},"
+          "{\"op\":\"maybe\",\"p\":0.2,\"body\":[{\"op\":\"play\",\"file\":\"appel_long.wav\",\"fade_in_ms\":2000}]}"
+        "]}]}}]}";
+    assert(pb_players_parse(doc, strlen(doc), defs, seqs, err, sizeof err) == 0);
+    const pb_sequence_t *sq = &seqs[2];
+    assert(defs[2].defined && defs[2].is_seq && defs[2].autostart && sq->seed == 4127);
+    assert(sq->n_files == 4 && !strcmp(sq->files[3], "appel_long.wav"));
+    /* repeat(0) choose play wait maybe play loop_end end */
+    assert(sq->n_ops == 8);
+    assert(sq->ops[0].op == PB_OP_REPEAT && sq->ops[0].count == 0 && sq->ops[0].jump == 7 && sq->ops[0].step == 0);
+    assert(sq->ops[1].op == PB_OP_CHOOSE && sq->ops[1].mode == PB_CHOOSE_NOREPEAT && sq->ops[1].choices == 3 && sq->ops[1].weight[0] == 2);
+    assert(sq->ops[2].op == PB_OP_PLAY && sq->ops[2].file == -1 && fabsf(sq->ops[2].a - 0.9f) < 1e-6f && fabsf(sq->ops[2].c - 0.501f) < 1e-3f);
+    assert(sq->ops[3].op == PB_OP_WAIT && sq->ops[3].a == 20000.0f && sq->ops[3].b == 90000.0f && sq->ops[3].step == 3);
+    assert(sq->ops[4].op == PB_OP_MAYBE && fabsf(sq->ops[4].a - 0.2f) < 1e-6f && sq->ops[4].jump == 6);
+    assert(sq->ops[5].op == PB_OP_PLAY && sq->ops[5].file == 3 && sq->ops[5].fade_in_ms == 2000 && sq->ops[5].step == 5);
+    assert(sq->ops[6].op == PB_OP_LOOP_END && sq->ops[6].jump == 0 && sq->ops[7].op == PB_OP_END);
+    const char *bad[] = {
+        "{\"format\":\"mapa-players\",\"version\":1,\"players\":[{\"slot\":0,\"sequence\":{\"steps\":[{\"op\":\"dance\"}]}}]}",
+        "{\"format\":\"mapa-players\",\"version\":1,\"players\":[{\"slot\":0,\"sequence\":{\"steps\":[{\"op\":\"wait\",\"ms\":[5,1]}]}}]}",
+        "{\"format\":\"mapa-players\",\"version\":1,\"players\":[{\"slot\":0,\"sequence\":{\"steps\":[{\"op\":\"play\",\"file\":\"../x.wav\"}]}}]}",
+        "{\"format\":\"mapa-players\",\"version\":1,\"players\":[{\"slot\":0,\"sequence\":{\"steps\":[{\"op\":\"choose\",\"mode\":\"mix\",\"files\":[\"a.wav\"]}]}}]}",
+    };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; ++k)
+        assert(pb_players_parse(bad[k], strlen(bad[k]), defs, seqs, err, sizeof err) == -1);
+    assert(pb_players_parse(doc, strlen(doc), defs, NULL, err, sizeof err) == -1); /* séquences refusées sans tampon */
 }
 
 int main(void)
 {
     test_score();
     test_players();
-    printf("JSON : partition (clips, courbes, points d'arrêt triés) et lecteurs ; refus tout ou rien OK\n");
+    test_sequences();
+    printf("JSON : partition (clips, courbes, points d'arrêt triés) et lecteurs et séquences (blocs imbriqués, sauts, étapes) ; refus tout ou rien OK\n");
     return 0;
 }

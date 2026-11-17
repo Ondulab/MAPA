@@ -358,6 +358,8 @@ static void transport_apply(pb_t *pb, const pb_pending_transport_t *t, int64_t t
         break;
     }
     default: /* STOP */
+        for (int p = 0; p < PB_PLAYERS; ++p)
+            pb->seq_rt[p].running = false;
         for (int i = 0; i < PB_VOICES; ++i)
             pv_release(pb, i, ramp);
         pb->running = false;
@@ -398,6 +400,30 @@ static uint32_t player_fade_out(const pb_player_def_t *d)
     return d->fade_out_ms ? ms_to_frames(d->fade_out_ms) : PB_DECLICK;
 }
 
+/* Démarre une voix pour le lecteur p (fichier et paramètres donnés). Retourne l'indice de voix, -1 si refusé. */
+static int start_player_voice(pb_t *pb, int p, const char *file, const voice_region_t *reg, float gain, float speed,
+                              uint32_t fade_in_ms, uint32_t fade_out_ms, int64_t t_master)
+{
+    const int i = player_voice_slot(pb);
+    if (i < 0) {
+        pb->refused++;
+        return -1;
+    }
+    pb_voice_t *pv = &pb->voices[i];
+    pv_request(pv, file, reg, 0);
+    pv->owner = PV_OWN_PLAYER;
+    pv->owner_id = (uint32_t)p;
+    pv->start_t_master = t_master;
+    pv->gain = gain;
+    pv->speed = speed > 0.0f ? speed : 1.0f;
+    pv->fade_in = ms_to_frames(fade_in_ms);
+    pv->fade_out = ms_to_frames(fade_out_ms);
+    pv->curve_in = pv->curve_out = VOICE_CURVE_LINEAR;
+    pb->player_voice[p] = i;
+    pb->player_paused[p] = false;
+    return i;
+}
+
 static void player_start(pb_t *pb, int p, float vel, int64_t t_master)
 {
     const pb_player_def_t *d = &pb->players[p];
@@ -405,11 +431,21 @@ static void player_start(pb_t *pb, int p, float vel, int64_t t_master)
         return;
     if (d->group > 0)
         for (int q = 0; q < PB_PLAYERS; ++q)
-            if (q != p && pb->players[q].group == d->group && pb->player_voice[q] >= 0)
-                pv_release(pb, pb->player_voice[q], player_fade_out(&pb->players[q]));
-    const int i = player_voice_slot(pb);
-    if (i < 0) {
-        pb->refused++;
+            if (q != p && pb->players[q].group == d->group) {
+                if (pb->player_voice[q] >= 0)
+                    pv_release(pb, pb->player_voice[q], player_fade_out(&pb->players[q]));
+                pb->seq_rt[q].running = false;
+            }
+    if (d->is_seq) {
+        pb_seq_rt_t *rt = &pb->seq_rt[p];
+        const uint32_t seed = pb->seqs[p].seed;
+        memset(rt, 0, sizeof *rt);
+        rt->running = true;
+        rt->chosen = rt->last_choice = -1;
+        rt->rng = seed ? seed : (uint32_t)(0x9e3779b9u ^ (uint32_t)pb->trig_rev ^ (uint32_t)(pb->piece_pos * 7.0));
+        if (rt->rng == 0)
+            rt->rng = 1;
+        pb->player_paused[p] = false;
         return;
     }
     voice_region_t reg = {.in = d->in,
@@ -418,18 +454,143 @@ static void player_start(pb_t *pb, int p, float vel, int64_t t_master)
                           .loop_in = d->loop_in,
                           .loop_out = d->loop_out,
                           .xfade = ms_to_frames(d->xfade_ms)};
-    pb_voice_t *pv = &pb->voices[i];
-    pv_request(pv, d->file, &reg, 0);
-    pv->owner = PV_OWN_PLAYER;
-    pv->owner_id = (uint32_t)p;
-    pv->start_t_master = t_master;
-    pv->gain = d->gain * (vel > 0.0f ? vel : 1.0f);
-    pv->speed = d->speed > 0.0f ? d->speed : 1.0f;
-    pv->fade_in = ms_to_frames(d->fade_in_ms);
-    pv->fade_out = ms_to_frames(d->fade_out_ms);
-    pv->curve_in = pv->curve_out = VOICE_CURVE_LINEAR;
-    pb->player_voice[p] = i;
-    pb->player_paused[p] = false;
+    start_player_voice(pb, p, d->file, &reg, d->gain * (vel > 0.0f ? vel : 1.0f), d->speed, d->fade_in_ms, d->fade_out_ms,
+                       t_master);
+}
+
+/* ---- Interprète de séquences ------------------------------------------- */
+static uint32_t seq_rand(pb_seq_rt_t *rt)
+{
+    uint32_t x = rt->rng; /* xorshift32 */
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rt->rng = x ? x : 1;
+    return rt->rng;
+}
+
+static float seq_uniform(pb_seq_rt_t *rt, float lo, float hi)
+{
+    const float u = (float)(seq_rand(rt) >> 8) / 16777216.0f;
+    return lo + (hi - lo) * u;
+}
+
+static bool seq_active(const pb_t *pb, int p)
+{
+    return pb->seq_rt[p].running || pb->player_voice[p] >= 0;
+}
+
+static void seq_stop(pb_t *pb, int p, uint32_t ramp)
+{
+    pb->seq_rt[p].running = false;
+    if (pb->player_voice[p] >= 0)
+        pv_release(pb, pb->player_voice[p], ramp);
+}
+
+/* Avance la séquence du lecteur p jusqu'à la prochaine instruction bloquante. */
+static void seq_step(pb_t *pb, int p)
+{
+    pb_seq_rt_t *rt = &pb->seq_rt[p];
+    const pb_sequence_t *sq = &pb->seqs[p];
+    for (int guard = 0; guard < 64 && rt->running; ++guard) {
+        if (rt->waiting_voice) {
+            if (pb->player_voice[p] >= 0)
+                return;          /* le son joue encore */
+            rt->waiting_voice = false;
+        }
+        if (rt->wake > rt->clock)
+            return;
+        if (rt->pc < 0 || rt->pc >= sq->n_ops) {
+            rt->running = false;
+            return;
+        }
+        const pb_seq_op_t *op = &sq->ops[rt->pc];
+        switch (op->op) {
+        case PB_OP_PLAY: {
+            const int f = op->file >= 0 ? op->file : rt->chosen;
+            if (f < 0 || f >= sq->n_files) {
+                rt->pc++;
+                break;
+            }
+            const float speed = seq_uniform(rt, op->a, op->b), gain = seq_uniform(rt, op->c, op->d);
+            voice_region_t reg = {.in = 0, .out = 0};
+            if (start_player_voice(pb, p, sq->files[f], &reg, gain * pb->players[p].gain, speed, op->fade_in_ms,
+                                   op->fade_out_ms, 0) < 0)
+                return; /* pas de voix libre : nouvel essai au bloc suivant */
+            rt->waiting_voice = true;
+            rt->pc++;
+            return;
+        }
+        case PB_OP_WAIT:
+            rt->wake = rt->clock + (uint64_t)(seq_uniform(rt, op->a, op->b) * (float)(PB_RATE / 1000));
+            rt->pc++;
+            return;
+        case PB_OP_CHOOSE: {
+            if (op->choices == 0) {
+                rt->pc++;
+                break;
+            }
+            int k = 0;
+            if (op->mode == PB_CHOOSE_ORDER) {
+                k = rt->order_pos++ % op->choices;
+            } else if (op->mode == PB_CHOOSE_WEIGHTED) {
+                uint32_t total = 0;
+                for (int i = 0; i < op->choices; ++i)
+                    total += op->weight[i] ? op->weight[i] : 1;
+                uint32_t r = seq_rand(rt) % total;
+                for (k = 0; k < op->choices - 1; ++k) {
+                    const uint32_t w = op->weight[k] ? op->weight[k] : 1;
+                    if (r < w)
+                        break;
+                    r -= w;
+                }
+            } else {
+                k = (int)(seq_rand(rt) % op->choices);
+                if (op->mode == PB_CHOOSE_NOREPEAT && op->choices > 1 && op->choice[k] == rt->last_choice)
+                    k = (k + 1 + (int)(seq_rand(rt) % (uint32_t)(op->choices - 1))) % op->choices;
+            }
+            rt->chosen = rt->last_choice = op->choice[k];
+            rt->pc++;
+            break;
+        }
+        case PB_OP_REPEAT:
+            rt->loops[rt->pc] = op->count;
+            rt->pc++;
+            break;
+        case PB_OP_LOOP_END: {
+            const int head = op->jump;
+            if (head < 0 || head >= sq->n_ops) {
+                rt->pc++;
+                break;
+            }
+            if (sq->ops[head].count == 0 || --rt->loops[head] > 0)
+                rt->pc = head + 1;
+            else
+                rt->pc++;
+            break;
+        }
+        case PB_OP_MAYBE:
+            rt->pc = seq_uniform(rt, 0.0f, 1.0f) < op->a ? rt->pc + 1 : op->jump;
+            break;
+        default: /* END */
+            rt->running = false;
+            return;
+        }
+    }
+}
+
+/* Une fois par bloc : horloge des séquences (figée en pause), puis exécution. */
+static void seq_tick(pb_t *pb, int n)
+{
+    for (int p = 0; p < PB_PLAYERS; ++p) {
+        pb_seq_rt_t *rt = &pb->seq_rt[p];
+        if (!rt->running)
+            continue;
+        if (pb->player_paused[p] || pb->transport == PB_PAUSE)
+            continue;
+        rt->clock += (uint64_t)n;
+        seq_step(pb, p);
+    }
 }
 
 static void apply_trig(pb_t *pb, const pb_cmd_t *c)
@@ -442,6 +603,34 @@ static void apply_trig(pb_t *pb, const pb_cmd_t *c)
         return;
     const pb_player_def_t *d = &pb->players[p];
     const int vi = pb->player_voice[p];
+    if (d->defined && d->is_seq) {
+        /* séquence : appui = lancer / arrêter ; pause et reprise figent aussi ses attentes */
+        switch (c->action) {
+        case PB_ACT_PRESS:
+            if (seq_active(pb, p))
+                seq_stop(pb, p, player_fade_out(d));
+            else
+                player_start(pb, p, c->gain, c->t_master);
+            break;
+        case PB_ACT_STOP:
+        case PB_ACT_REWIND:
+            seq_stop(pb, p, c->action == PB_ACT_STOP ? player_fade_out(d) : PB_DECLICK);
+            break;
+        case PB_ACT_PAUSE:
+            pb->player_paused[p] = true;
+            if (vi >= 0 && pb->voices[vi].phase == PV_ACTIVE)
+                voice_pause(&pb->voices[vi].v, PB_DECLICK);
+            break;
+        case PB_ACT_RESUME:
+            pb->player_paused[p] = false;
+            if (vi >= 0 && pb->voices[vi].phase == PV_ACTIVE)
+                voice_resume(&pb->voices[vi].v, PB_DECLICK);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
     switch (c->action) {
     case PB_ACT_PRESS:
         switch (d->mode) {
@@ -601,12 +790,24 @@ void pb_score_release(pb_t *pb, pb_score_t *score)
     ulk(pb);
 }
 
-void pb_players_submit(pb_t *pb, const pb_player_def_t players[PB_PLAYERS])
+bool pb_players_submit(pb_t *pb, const pb_player_def_t players[PB_PLAYERS], const pb_sequence_t *seqs)
 {
+    bool busy;
     lk(pb);
+    busy = pb->players_pending;
+    ulk(pb);
+    if (busy)
+        return false; /* la tâche audio n'a pas encore pris les précédentes */
+    /* hors verrou : la tâche audio ne lit players_next / seqs_next qu'une fois le drapeau levé */
     memcpy(pb->players_next, players, sizeof pb->players_next);
+    if (seqs)
+        memcpy(pb->seqs_next, seqs, sizeof pb->seqs_next);
+    else
+        memset(pb->seqs_next, 0, sizeof pb->seqs_next);
+    lk(pb);
     pb->players_pending = true;
     ulk(pb);
+    return true;
 }
 
 void pb_status(pb_t *pb, pb_status_t *out)
@@ -621,8 +822,7 @@ static void drain(pb_t *pb)
     pb_cmd_t cmds[PB_CMD_QUEUE];
     int n = 0;
     pb_score_t *next = NULL;
-    bool players = false;
-    pb_player_def_t defs[PB_PLAYERS];
+    bool players;
     lk(pb);
     while (pb->q_rd != pb->q_wr && n < PB_CMD_QUEUE)
         cmds[n++] = pb->queue[pb->q_rd++ % PB_CMD_QUEUE];
@@ -630,14 +830,20 @@ static void drain(pb_t *pb)
         next = pb->score_next;
         pb->score_next = NULL;
     }
-    if (pb->players_pending) {
-        memcpy(defs, pb->players_next, sizeof defs);
-        pb->players_pending = false;
-        players = true;
-    }
+    players = pb->players_pending;
     ulk(pb);
-    if (players)
-        memcpy(pb->players, defs, sizeof defs); /* les voix en cours gardent leur fichier */
+    if (players) {
+        /* les voix en cours gardent leur fichier ; une séquence dont le programme change s'arrête */
+        for (int p = 0; p < PB_PLAYERS; ++p)
+            if (pb->seq_rt[p].running &&
+                (!pb->players_next[p].is_seq || memcmp(&pb->seqs[p], &pb->seqs_next[p], sizeof pb->seqs[p]) != 0))
+                seq_stop(pb, p, PB_DECLICK);
+        memcpy(pb->players, pb->players_next, sizeof pb->players);
+        memcpy(pb->seqs, pb->seqs_next, sizeof pb->seqs);
+        lk(pb);
+        pb->players_pending = false;
+        ulk(pb);
+    }
     if (next)
         swap_score(pb, next);
     for (int k = 0; k < n; ++k) {
@@ -765,6 +971,16 @@ static void publish(pb_t *pb)
     }
     for (int p = 0; p < PB_PLAYERS; ++p) {
         const int vi = pb->player_voice[p];
+        st.player_step[p] = -1;
+        if (pb->players[p].is_seq && pb->seq_rt[p].running) {
+            const pb_seq_rt_t *rt = &pb->seq_rt[p];
+            const int pc = rt->waiting_voice || rt->wake > rt->clock ? rt->pc - 1 : rt->pc;
+            st.player_step[p] = pc >= 0 && pc < pb->seqs[p].n_ops ? pb->seqs[p].ops[pc].step : -1;
+            st.player_state[p] = pb->player_paused[p] || pb->transport == PB_PAUSE ? PB_PLAYER_PAUSED : PB_PLAYER_PLAYING;
+            if (vi >= 0 && pb->voices[vi].phase == PV_ACTIVE)
+                st.player_pos[p] = (int64_t)voice_position(&pb->voices[vi].v);
+            continue;
+        }
         if (vi < 0) {
             st.player_state[p] = PB_PLAYER_STOPPED;
             continue;
@@ -796,6 +1012,7 @@ void pb_render(pb_t *pb, float *mix, int n, int64_t t_first)
     drain(pb);
     servo(pb, t_first);
     schedule(pb);
+    seq_tick(pb, n);
     int fpos = 0;
     for (;;) {
         const int64_t t_at = t_first + (int64_t)fpos * 1000000 / PB_RATE;

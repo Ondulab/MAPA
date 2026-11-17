@@ -241,8 +241,12 @@ juce::StringArray FileSyncService::requiredFiles (const NodeInfo& n) const
     if (n.file.isNotEmpty())
         names.add (n.file);
     for (const auto& p : n.players)
-        if (p.defined())
+    {
+        if (p.file.isNotEmpty() && ! p.isSequence())
             names.addIfNotAlreadyThere (p.file);
+        for (const auto& f : p.sequenceFiles())
+            names.addIfNotAlreadyThere (f);
+    }
     if (montageFiles)
         for (const auto& f : montageFiles (n.mac))
             names.addIfNotAlreadyThere (f);

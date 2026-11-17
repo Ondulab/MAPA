@@ -5,6 +5,12 @@ if(NOT MAPA_JUCE_DIR)
     message(FATAL_ERROR "Pass -DMAPA_JUCE_DIR=<existing JUCE source directory>")
 endif()
 add_subdirectory("${MAPA_JUCE_DIR}" juce)
+if(DEFINED ENV{IDF_PATH})
+    set(MAPA_CJSON_DIR "$ENV{IDF_PATH}/components/json/cJSON")
+else()
+    set(MAPA_CJSON_DIR "$ENV{HOME}/esp/esp-idf/components/json/cJSON")
+endif()
+set_source_files_properties("${MAPA_CJSON_DIR}/cJSON.c" PROPERTIES COMPILE_OPTIONS "-w")
 juce_add_console_app(MapaFileSyncProbe)
 juce_generate_juce_header(MapaFileSyncProbe)
 target_sources(MapaFileSyncProbe PRIVATE file_sync_probe.cpp ../source/nodes/FirmwareBundle.cpp ../source/files/FileSyncJob.cpp ../source/files/HttpClient.cpp ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
@@ -17,8 +23,8 @@ juce_generate_juce_header(MapaInteractionProbe)
 target_sources(MapaInteractionProbe PRIVATE interactions.cpp
     ../source/midi/MidiLearn.cpp ../source/nodes/NodeManager.cpp ../source/nodes/DocSync.cpp ../source/project/ProjectStore.cpp
     ../source/cues/CueList.cpp ../source/files/FileSyncService.cpp ../source/files/AudioConvert.cpp ../source/files/FileSyncJob.cpp
-    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c
+    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c ../../firmware/node/main/score_json.c ${MAPA_CJSON_DIR}/cJSON.c
     ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
-target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol ../../firmware/node/main)
+target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol ../../firmware/node/main ${MAPA_CJSON_DIR})
 target_compile_definitions(MapaInteractionProbe PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(MapaInteractionProbe PRIVATE juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_cryptography)

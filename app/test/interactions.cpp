@@ -130,6 +130,8 @@ static int transportV2Probe()
         const auto target=birds()[1].mac;
         PlayerSlot a;a.file="pad_a.wav";PlayerSlot b;b.file="pad_b.wav";
         nm.setPlayerSlot(target,0,a);nm.setPlayerSlot(target,1,b);
+        // transferts au repos seulement (R5) : attendre que le hello de l'oiseau dise « repos » après l'arrêt
+        waitFor([&]{for(auto&n:birds())if(n.mac==target)return n.state==MAPA_STATE_IDLE;return false;},8);
         if(!fs.syncNode(target)){std::cerr<<"FAIL: sync launched"<<std::endl;return 1;}
         if(!waitFor([&]{return fs.transfer(target).state==FileSyncService::TransferState::Done;},15))
             {std::cerr<<"FAIL: both required files sent ("<<fs.transfer(target).message<<")"<<std::endl;return 1;}
@@ -244,8 +246,23 @@ static void testPreview()
     int first=-1;for(int i=0;i<9600;++i)if(piece[(size_t)(2*i)]!=0.0f){first=i;break;}
     require(first>=4300&&first<=4900,"score clip starts at 0.1 s in the preview");
     require(std::abs(piece[2*8000]-0.25f)<2e-3f,"score clip at full gain");
+    // séquence : le Mac exécute le même programme que l'oiseau (répéter 2 fois : jouer, attendre 50 ms)
+    {
+        PlayerBank sb;
+        sb[3].sequence=juce::JSON::parse("{\"seed\":1,\"steps\":[{\"op\":\"repeat\",\"count\":2,\"body\":["
+                                         "{\"op\":\"play\",\"file\":\"const.wav\"},{\"op\":\"wait\",\"ms\":50}]}]}");
+        require(sb[3].isSequence()&&sb[3].sequenceFiles().contains("const.wav"),"sequence slot and its files");
+        pe.setPlayers("seq",sb);
+        pe.setSolo("seq"); // n'écouter que cet oiseau (la partition du test précédent tourne encore)
+        pe.renderForTest(out.data(),240);
+        pe.trigger("seq",3,MAPA_ACT_PRESS);
+        std::vector<float> all;
+        for(int k=0;k<12;++k){pe.fillForTest();std::vector<float> b(2*9600);pe.renderForTest(b.data(),9600);all.insert(all.end(),b.begin(),b.end());}
+        int onsets=0;for(size_t i=2;i<all.size();i+=2)if(all[i]!=0.0f&&all[i-2]==0.0f)++onsets;
+        require(onsets==2,"sequence plays twice in the preview");
+    }
     dir.deleteRecursively();
-    std::cout<<"Preview: bird engine on the Mac, pad and score clip rendered from the library"<<std::endl;
+    std::cout<<"Preview: bird engine on the Mac, pad, score clip and sequence rendered from the library"<<std::endl;
 }
 
 // Rôle prévu associé à une carte, puis carte remplacée : réglages, lecteurs, cues et MIDI suivent le rôle.

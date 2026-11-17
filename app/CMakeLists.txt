@@ -59,6 +59,16 @@ juce_generate_juce_header(MapaMaster)
 set(MAPA_PROTOCOL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../protocol")
 # moteur de lecture de l'oiseau (C portable), compilé aussi dans l'app pour la pré-écoute
 set(MAPA_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../firmware/node/main")
+# cJSON (MIT) d'ESP-IDF : la pré-écoute lit les lecteurs avec le même code que l'oiseau (score_json.c)
+if(DEFINED ENV{IDF_PATH})
+    set(MAPA_CJSON_DIR "$ENV{IDF_PATH}/components/json/cJSON")
+else()
+    set(MAPA_CJSON_DIR "$ENV{HOME}/esp/esp-idf/components/json/cJSON")
+endif()
+if(NOT EXISTS "${MAPA_CJSON_DIR}/cJSON.c")
+    message(FATAL_ERROR "cJSON introuvable dans ${MAPA_CJSON_DIR} : installer ESP-IDF (scripts/install_dependencies.sh)")
+endif()
+set_source_files_properties("${MAPA_CJSON_DIR}/cJSON.c" PROPERTIES COMPILE_OPTIONS "-w")
 
 target_sources(MapaMaster PRIVATE
     source/Main.cpp
@@ -80,6 +90,8 @@ target_sources(MapaMaster PRIVATE
     source/ui/MontageView.cpp
     ${MAPA_ENGINE_DIR}/voice.c
     ${MAPA_ENGINE_DIR}/playback.c
+    ${MAPA_ENGINE_DIR}/score_json.c
+    ${MAPA_CJSON_DIR}/cJSON.c
     source/ui/CuesView.cpp
     source/cues/CueList.cpp
     source/ui/HeaderBar.cpp
@@ -119,6 +131,7 @@ target_include_directories(MapaMaster PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/source
     ${MAPA_PROTOCOL_DIR}
     ${MAPA_ENGINE_DIR}
+    ${MAPA_CJSON_DIR}
 )
 
 target_compile_definitions(MapaMaster PRIVATE

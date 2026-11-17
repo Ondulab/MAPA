@@ -19,9 +19,14 @@ static mfile_t g_files[] = {
     {"const.wav", 480000, 0, 48000},
     {"ramp.wav", 30000, 1, 48000},
     {"short.wav", 4800, 0, 48000},
+    {"a.wav", 2400, 0, 48000},
+    {"b.wav", 2400, 0, 48000},
+    {"c.wav", 2400, 0, 48000},
     {"slow.wav", 480000, 0, 24000},
 };
 static int g_opens;
+static char g_open_log[64][32];
+static int g_open_n;
 
 static void *m_open(void *ctx, const char *name, uint32_t *frames, uint32_t *rate)
 {
@@ -33,6 +38,8 @@ static void *m_open(void *ctx, const char *name, uint32_t *frames, uint32_t *rat
             *frames = g_files[i].frames;
             *rate = g_files[i].rate;
             g_opens++;
+            if (g_open_n < 64)
+                snprintf(g_open_log[g_open_n++], 32, "%s", name);
             return &g_files[i];
         }
     return NULL;
@@ -123,7 +130,8 @@ static void define_player(int p, const char *file, pb_mode_t mode, int group, ui
     defs[p] = (pb_player_def_t){.defined = true, .gain = 1.0f, .speed = 1.0f, .mode = mode, .group = group,
                                 .fade_out_ms = fade_out_ms};
     snprintf(defs[p].file, PB_NAME, "%s", file);
-    pb_players_submit(&pb, defs);
+    while (!pb_players_submit(&pb, defs, NULL)) /* précédentes pas encore appliquées : un bloc */
+        run(240, NULL);
 }
 
 static void add_clip(pb_score_t *s, uint32_t id, const char *file, int64_t at_us, uint32_t in, uint32_t len)
@@ -474,6 +482,131 @@ static void test_v1_and_errors(void)
     assert(status().transport == PB_PLAY);
 }
 
+/* ---- Séquences -------------------------------------------------------- */
+static pb_sequence_t g_seqs[PB_PLAYERS];
+static pb_player_def_t g_seq_defs[PB_PLAYERS];
+
+static pb_seq_op_t op_play(int file, float smin, float smax, float gmin, float gmax)
+{
+    pb_seq_op_t o = {.op = PB_OP_PLAY, .file = (int8_t)file, .a = smin, .b = smax, .c = gmin, .d = gmax};
+    return o;
+}
+static pb_seq_op_t op_wait(float lo, float hi) { pb_seq_op_t o = {.op = PB_OP_WAIT, .a = lo, .b = hi}; return o; }
+
+static void define_seq(int p, const pb_sequence_t *sq)
+{
+    g_seqs[p] = *sq;
+    g_seq_defs[p] = (pb_player_def_t){.defined = true, .is_seq = true, .gain = 1.0f, .speed = 1.0f};
+    while (!pb_players_submit(&pb, g_seq_defs, g_seqs))
+        run(240, NULL);
+    run(240, NULL);
+}
+
+static int count_onsets(const float *x, int n)
+{
+    int k = 0;
+    for (int i = 1; i < n; ++i)
+        if (x[i] != 0.0f && x[i - 1] == 0.0f)
+            ++k;
+    return k;
+}
+
+static void test_sequence_repeat_wait(void)
+{
+    bench();
+    memset(g_seqs, 0, sizeof g_seqs);
+    memset(g_seq_defs, 0, sizeof g_seq_defs);
+    pb_sequence_t sq = {.n_files = 1, .seed = 7};
+    snprintf(sq.files[0], PB_NAME, "short.wav");
+    sq.ops[0] = (pb_seq_op_t){.op = PB_OP_REPEAT, .count = 3};
+    sq.ops[1] = op_play(0, 1, 1, 1, 1);
+    sq.ops[2] = op_wait(100, 100);
+    sq.ops[3] = (pb_seq_op_t){.op = PB_OP_LOOP_END, .jump = 0};
+    sq.ops[4] = (pb_seq_op_t){.op = PB_OP_END};
+    sq.n_ops = 5;
+    define_seq(0, &sq);
+    press(0, PB_ACT_PRESS, 0, 1.0f);
+    memset(out_buf, 0, sizeof out_buf);
+    run(48000, out_buf);
+    assert(count_onsets(out_buf, 48000) == 3); /* trois sons, puis la séquence s'arrête */
+    assert(status().player_state[0] == PB_PLAYER_STOPPED);
+}
+
+static void run_choose(uint32_t seed, int mode, char out[16][32], int *n)
+{
+    bench();
+    memset(g_seqs, 0, sizeof g_seqs);
+    memset(g_seq_defs, 0, sizeof g_seq_defs);
+    pb_sequence_t sq = {.n_files = 3, .seed = seed};
+    snprintf(sq.files[0], PB_NAME, "a.wav");
+    snprintf(sq.files[1], PB_NAME, "b.wav");
+    snprintf(sq.files[2], PB_NAME, "c.wav");
+    sq.ops[0] = (pb_seq_op_t){.op = PB_OP_REPEAT, .count = 12};
+    sq.ops[1] = (pb_seq_op_t){.op = PB_OP_CHOOSE, .mode = (uint8_t)mode, .choices = 3, .choice = {0, 1, 2}};
+    sq.ops[2] = op_play(-1, 1, 1, 1, 1);
+    sq.ops[3] = op_wait(10, 60);
+    sq.ops[4] = (pb_seq_op_t){.op = PB_OP_LOOP_END, .jump = 0};
+    sq.n_ops = 5;
+    define_seq(1, &sq);
+    g_open_n = 0;
+    press(1, PB_ACT_PRESS, 0, 1.0f);
+    run(48000 * 2, NULL);
+    *n = g_open_n;
+    for (int i = 0; i < g_open_n && i < 16; ++i)
+        snprintf(out[i], 32, "%s", g_open_log[i]);
+}
+
+static void test_sequence_choose_seed(void)
+{
+    char a[16][32], b[16][32], c[16][32];
+    int na, nb, nc;
+    run_choose(4127, PB_CHOOSE_RANDOM, a, &na);
+    run_choose(4127, PB_CHOOSE_RANDOM, b, &nb);
+    run_choose(99, PB_CHOOSE_RANDOM, c, &nc);
+    assert(na == 12 && nb == 12);
+    int same = 1, diff = 0;
+    for (int i = 0; i < 12; ++i) {
+        same &= strcmp(a[i], b[i]) == 0;
+        diff |= strcmp(a[i], c[i]) != 0;
+    }
+    assert(same && diff); /* même graine, même déroulé ; autre graine, autre déroulé */
+    run_choose(5, PB_CHOOSE_NOREPEAT, a, &na);
+    for (int i = 1; i < na; ++i)
+        assert(strcmp(a[i], a[i - 1]) != 0);
+    run_choose(5, PB_CHOOSE_ORDER, a, &na);
+    assert(!strcmp(a[0], "a.wav") && !strcmp(a[1], "b.wav") && !strcmp(a[2], "c.wav") && !strcmp(a[3], "a.wav"));
+}
+
+static void test_sequence_maybe_and_pause(void)
+{
+    bench();
+    memset(g_seqs, 0, sizeof g_seqs);
+    memset(g_seq_defs, 0, sizeof g_seq_defs);
+    pb_sequence_t sq = {.n_files = 1, .seed = 3};
+    snprintf(sq.files[0], PB_NAME, "short.wav");
+    sq.ops[0] = (pb_seq_op_t){.op = PB_OP_MAYBE, .a = 0.0f, .jump = 2}; /* jamais */
+    sq.ops[1] = op_play(0, 1, 1, 1, 1);
+    sq.ops[2] = op_wait(200, 200);
+    sq.ops[3] = op_play(0, 1, 1, 1, 1);
+    sq.n_ops = 4;
+    define_seq(2, &sq);
+    press(2, PB_ACT_PRESS, 0, 1.0f);
+    memset(out_buf, 0, sizeof out_buf);
+    run(4800, out_buf);                 /* 100 ms : dans l'attente, rien ne joue */
+    assert(count_onsets(out_buf, 4800) == 0);
+    assert(status().player_state[2] == PB_PLAYER_PLAYING && status().player_step[2] == 0);
+    transport(PB_PAUSE, 0, -1);         /* pause globale : l'attente se fige */
+    run(48000, NULL);
+    assert(status().player_state[2] == PB_PLAYER_PAUSED);
+    transport(PB_PLAY, 0, 0);
+    memset(out_buf, 0, sizeof out_buf);
+    run(9600, out_buf);
+    const int k = first_nonzero(out_buf, 9600);
+    assert(k > 4000 && k < 6000); /* les 100 ms restantes de l'attente, puis le son */
+    run(9600, NULL);
+    assert(status().player_state[2] == PB_PLAYER_STOPPED); /* fin du programme */
+}
+
 int main(void)
 {
     test_score_start_exact();
@@ -488,8 +621,11 @@ int main(void)
     test_hot_swap();
     test_servo_and_jump();
     test_v1_and_errors();
+    test_sequence_repeat_wait();
+    test_sequence_choose_seed();
+    test_sequence_maybe_and_pause();
     printf("Moteur multi-voix : départ exact, pause/reprise, point d'arrêt, déplacement, rattrapage, arrêt, "
            "modes de lecteurs, groupes, réserve, départ synchronisé, fréquence, remplacement à chaud, "
-           "asservissement, compatibilité v1 OK\n");
+           "asservissement, compatibilité v1, séquences (répétition, attente, hasard à graine, sans répétition, ordre, parfois, pause) OK\n");
     return 0;
 }

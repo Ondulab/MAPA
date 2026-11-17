@@ -276,7 +276,7 @@ def fx_config_valid(a: list) -> bool:
     return ok and isinstance(modules, int) and 0 <= modules <= 31
 
 
-VOICES_TYPES = "iishiii" + "ih" * mapa_sim.PLAYERS  # /mapa/voices (protocole v2)
+VOICES_TYPES = "iishiii" + "ih" * mapa_sim.PLAYERS + "i" * mapa_sim.PLAYERS  # /mapa/voices (protocole v2)
 
 
 class FakeNode:

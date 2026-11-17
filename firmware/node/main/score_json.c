@@ -199,7 +199,130 @@ done:
     return rc;
 }
 
-int pb_players_parse(const char *json, size_t len, pb_player_def_t out[PB_PLAYERS], char *err, size_t errlen)
+/* ---- Séquences : arbre de blocs JSON -> instructions -------------------- */
+static int range(const cJSON *obj, const char *key, double def, double lo, double hi, float *a, float *b)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!v) {
+        *a = *b = (float)def;
+        return 0;
+    }
+    if (cJSON_IsNumber(v)) {
+        if (!isfinite(v->valuedouble) || v->valuedouble < lo || v->valuedouble > hi) return -1;
+        *a = *b = (float)v->valuedouble;
+        return 0;
+    }
+    if (!cJSON_IsArray(v) || cJSON_GetArraySize(v) != 2) return -1;
+    const cJSON *x = cJSON_GetArrayItem(v, 0), *y = cJSON_GetArrayItem(v, 1);
+    if (!cJSON_IsNumber(x) || !cJSON_IsNumber(y) || !isfinite(x->valuedouble) || !isfinite(y->valuedouble) ||
+        x->valuedouble < lo || y->valuedouble > hi || x->valuedouble > y->valuedouble)
+        return -1;
+    *a = (float)x->valuedouble;
+    *b = (float)y->valuedouble;
+    return 0;
+}
+
+static int seq_file(pb_sequence_t *sq, const char *name)
+{
+    if (!pb_valid_file_name(name)) return -1;
+    for (int i = 0; i < sq->n_files; ++i)
+        if (!strcmp(sq->files[i], name)) return i;
+    if (sq->n_files >= PB_SEQ_FILES) return -2;
+    snprintf(sq->files[sq->n_files], PB_NAME, "%s", name);
+    return sq->n_files++;
+}
+
+static pb_seq_op_t *seq_emit(pb_sequence_t *sq)
+{
+    if (sq->n_ops >= PB_SEQ_OPS - 1) return NULL; /* place gardée pour END */
+    pb_seq_op_t *o = &sq->ops[sq->n_ops++];
+    memset(o, 0, sizeof *o);
+    return o;
+}
+
+static int seq_compile(const cJSON *steps, pb_sequence_t *sq, int *step, int depth, char *err, size_t errlen)
+{
+    if (!cJSON_IsArray(steps)) return fail(err, errlen, "séquence : liste d'étapes attendue");
+    if (depth > 6) return fail(err, errlen, "séquence : blocs imbriqués trop profondément");
+    const cJSON *st;
+    cJSON_ArrayForEach(st, steps)
+    {
+        const int id = (*step)++;
+        const cJSON *opv = cJSON_GetObjectItemCaseSensitive(st, "op");
+        if (!cJSON_IsObject(st) || !cJSON_IsString(opv)) return fail(err, errlen, "séquence, étape %d : « op » attendu", id + 1);
+        const char *op = opv->valuestring;
+        pb_seq_op_t *o = seq_emit(sq);
+        if (!o) return fail(err, errlen, "séquence : trop d'étapes (maximum %d)", PB_SEQ_OPS - 1);
+        o->step = (int16_t)id;
+        if (!strcmp(op, "play")) {
+            o->op = PB_OP_PLAY;
+            const cJSON *f = cJSON_GetObjectItemCaseSensitive(st, "file");
+            o->file = -1;
+            if (cJSON_IsString(f) && f->valuestring[0]) {
+                const int k = seq_file(sq, f->valuestring);
+                if (k < 0) return fail(err, errlen, "séquence, étape %d : fichier invalide ou plus de %d fichiers", id + 1, PB_SEQ_FILES);
+                o->file = (int8_t)k;
+            }
+            float g0, g1;
+            double fi, fo;
+            if (range(st, "speed", 1, 0.25, 2.0, &o->a, &o->b) || range(st, "gain_db", 0, -80, 12, &g0, &g1) ||
+                num(st, "fade_in_ms", 0, 0, 600000, &fi) || num(st, "fade_out_ms", 0, 0, 600000, &fo))
+                return fail(err, errlen, "séquence, étape %d (jouer) : valeur hors bornes", id + 1);
+            o->c = db_to_gain(g0);
+            o->d = db_to_gain(g1);
+            o->fade_in_ms = (uint32_t)fi;
+            o->fade_out_ms = (uint32_t)fo;
+        } else if (!strcmp(op, "wait")) {
+            o->op = PB_OP_WAIT;
+            if (range(st, "ms", 1000, 0, 86400000.0, &o->a, &o->b))
+                return fail(err, errlen, "séquence, étape %d (attendre) : durée hors bornes", id + 1);
+        } else if (!strcmp(op, "choose")) {
+            o->op = PB_OP_CHOOSE;
+            const cJSON *mode = cJSON_GetObjectItemCaseSensitive(st, "mode");
+            const char *m = cJSON_IsString(mode) ? mode->valuestring : "random";
+            o->mode = !strcmp(m, "norepeat") ? PB_CHOOSE_NOREPEAT : !strcmp(m, "order") ? PB_CHOOSE_ORDER
+                    : !strcmp(m, "weighted") ? PB_CHOOSE_WEIGHTED : PB_CHOOSE_RANDOM;
+            if (mode && strcmp(m, "random") && o->mode == PB_CHOOSE_RANDOM)
+                return fail(err, errlen, "séquence, étape %d (choisir) : mode « %s » inconnu", id + 1, m);
+            const cJSON *files = cJSON_GetObjectItemCaseSensitive(st, "files");
+            const cJSON *weights = cJSON_GetObjectItemCaseSensitive(st, "weights");
+            if (!cJSON_IsArray(files) || cJSON_GetArraySize(files) < 1 || cJSON_GetArraySize(files) > PB_SEQ_FILES)
+                return fail(err, errlen, "séquence, étape %d (choisir) : 1 à %d fichiers", id + 1, PB_SEQ_FILES);
+            const cJSON *f;
+            cJSON_ArrayForEach(f, files)
+            {
+                const int k = cJSON_IsString(f) ? seq_file(sq, f->valuestring) : -1;
+                if (k < 0) return fail(err, errlen, "séquence, étape %d (choisir) : fichier invalide", id + 1);
+                const cJSON *w = cJSON_IsArray(weights) ? cJSON_GetArrayItem(weights, o->choices) : NULL;
+                o->weight[o->choices] = (uint8_t)(cJSON_IsNumber(w) ? (w->valuedouble < 1 ? 1 : w->valuedouble > 100 ? 100 : w->valuedouble) : 1);
+                o->choice[o->choices++] = (uint8_t)k;
+            }
+        } else if (!strcmp(op, "repeat") || !strcmp(op, "maybe")) {
+            const bool repeat = !strcmp(op, "repeat");
+            const int head = sq->n_ops - 1;
+            double v;
+            if (repeat ? num(st, "count", 0, 0, 1000000, &v) : num(st, "p", 0.5, 0, 1, &v))
+                return fail(err, errlen, "séquence, étape %d : valeur hors bornes", id + 1);
+            o->op = repeat ? PB_OP_REPEAT : PB_OP_MAYBE;
+            if (repeat) o->count = (uint32_t)v; else o->a = (float)v;
+            if (seq_compile(cJSON_GetObjectItemCaseSensitive(st, "body"), sq, step, depth + 1, err, errlen)) return -1;
+            if (repeat) {
+                pb_seq_op_t *end = seq_emit(sq);
+                if (!end) return fail(err, errlen, "séquence : trop d'étapes (maximum %d)", PB_SEQ_OPS - 1);
+                end->op = PB_OP_LOOP_END;
+                end->jump = (int16_t)head;
+                end->step = (int16_t)id;
+            }
+            sq->ops[head].jump = (int16_t)sq->n_ops; /* instruction après le bloc */
+        } else {
+            return fail(err, errlen, "séquence, étape %d : « %s » inconnu", id + 1, op);
+        }
+    }
+    return 0;
+}
+
+int pb_players_parse(const char *json, size_t len, pb_player_def_t out[PB_PLAYERS], pb_sequence_t *seqs, char *err,
+                     size_t errlen)
 {
     cJSON *root = open_doc(json, len, "mapa-players", err, errlen);
     if (!root)
@@ -229,7 +352,26 @@ int pb_players_parse(const char *json, size_t len, pb_player_def_t out[PB_PLAYER
         const cJSON *file = cJSON_GetObjectItemCaseSensitive(p, "file");
         const cJSON *mode = cJSON_GetObjectItemCaseSensitive(p, "mode");
         const cJSON *start = cJSON_GetObjectItemCaseSensitive(p, "start");
-        if (!cJSON_IsString(file) || !pb_valid_file_name(file->valuestring)) {
+        const cJSON *seq = cJSON_GetObjectItemCaseSensitive(p, "sequence");
+        if (seq) {
+            if (!seqs) {
+                fail(err, errlen, "lecteur %d : séquences non prises en charge ici", (int)slot);
+                goto done;
+            }
+            pb_sequence_t *sq = &seqs[(int)slot];
+            memset(sq, 0, sizeof *sq);
+            double seed;
+            int step = 0;
+            if (!cJSON_IsObject(seq) || num(seq, "seed", 0, 0, 4294967295.0, &seed)) {
+                fail(err, errlen, "lecteur %d : séquence invalide", (int)slot);
+                goto done;
+            }
+            sq->seed = (uint32_t)seed;
+            if (seq_compile(cJSON_GetObjectItemCaseSensitive(seq, "steps"), sq, &step, 0, err, errlen))
+                goto done;
+            sq->ops[sq->n_ops++].op = PB_OP_END;
+            d->is_seq = true;
+        } else if (!cJSON_IsString(file) || !pb_valid_file_name(file->valuestring)) {
             fail(err, errlen, "lecteur %d : nom de fichier invalide", (int)slot);
             goto done;
         }
@@ -266,8 +408,14 @@ int pb_players_parse(const char *json, size_t len, pb_player_def_t out[PB_PLAYER
             fail(err, errlen, "lecteur %d : start = immediate ou synced", (int)slot);
             goto done;
         }
+        int autostart;
+        if (boolean(p, "autostart", 0, &autostart)) {
+            fail(err, errlen, "lecteur %d : autostart doit être vrai ou faux", (int)slot);
+            goto done;
+        }
         d->defined = true;
-        snprintf(d->file, PB_NAME, "%s", file->valuestring);
+        d->autostart = autostart;
+        snprintf(d->file, PB_NAME, "%s", cJSON_IsString(file) ? file->valuestring : "");
         d->in = (uint32_t)in;
         d->out = (uint32_t)outf;
         d->loop = loop;

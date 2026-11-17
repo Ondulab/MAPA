@@ -253,6 +253,8 @@ class BirdModel:
                 return 400, "slot invalide ou en double"
             if p.get("mode", "toggle") not in ("toggle", "retrigger", "gate", "oneshot"):
                 return 400, "mode inconnu"
+            if "sequence" in p:
+                p = dict(p, mode="toggle")  # une séquence se lance et s'arrête par appui
             defs[slot] = dict(p)
         with self.lock:
             self.defs, self.players_doc = defs, doc
@@ -274,6 +276,9 @@ class BirdModel:
                     self.free_voices(now), self.refused]
             for k in range(PLAYERS):
                 args += [self.p_state[k], self._player_pos(k, now)]
+            for k in range(PLAYERS):  # étape de séquence (simulée : 0 tant qu'une séquence tourne)
+                seq = (self.defs[k] or {}).get("sequence")
+                args.append(0 if seq and self.p_state[k] in (P_PLAYING, P_PAUSED) else -1)
             return args
 
     def busy(self, now: int) -> bool:

@@ -20,6 +20,8 @@
 #include "score_store.h"
 #include "sdcard.h"
 #include "wav.h"
+#include "file_integrity.h"
+#include <sys/stat.h>
 
 /*
  * Moteur audio de l'oiseau (firmware 0.3) : la logique de lecture (voix,
@@ -183,6 +185,7 @@ static esp_err_t i2s_setup(mapa_codec_t codec)
 /* ======================================================================== */
 /* Moteur de lecture                                                        */
 /* ======================================================================== */
+static void fx_restore(void);
 static pb_t *s_pb;
 static portMUX_TYPE s_pb_mux = portMUX_INITIALIZER_UNLOCKED;
 static void pb_lock_fn(void *c)
@@ -530,6 +533,18 @@ esp_err_t audio_engine_start(mapa_codec_t codec)
     ESP_LOGI(TAG, "moteur multi-voix : %d voix, anneaux de %u trames, %d clips par partition", PB_VOICES,
              (unsigned)ring_frames, SCORE_CLIPS);
     score_store_load(); /* oiseau autonome : partition et lecteurs enregistrés */
+    fx_restore();       /* et ses effets (révision 0 : le maître reprend la main avec la sienne) */
+    /* lecteurs à démarrage autonome (installation sans régie) : appui au premier bloc */
+    {
+        const pb_player_def_t *defs = s_pb->players_pending ? s_pb->players_next : s_pb->players;
+        int32_t rev = 1;
+        for (int p = 0; p < PB_PLAYERS; ++p)
+            if (defs[p].defined && defs[p].autostart) {
+                const pb_cmd_t c = {.kind = PB_CMD_TRIG, .rev = rev++, .player = p, .action = PB_ACT_PRESS, .gain = 1.0f};
+                pb_post(s_pb, &c);
+                ESP_LOGI(TAG, "lecteur %d : démarrage autonome", p + 1);
+            }
+    }
 
     ESP_ERROR_CHECK(i2s_setup(codec));
     xTaskCreatePinnedToCore(audio_task, "audio_out", 6144, NULL, configMAX_PRIORITIES - 2, NULL, 1);
@@ -567,7 +582,7 @@ void audio_status(pb_status_t *out) { pb_status(s_pb, out); }
 pb_score_t *audio_score_acquire(void) { return pb_score_acquire(s_pb); }
 void audio_score_submit(pb_score_t *s) { pb_score_submit(s_pb, s); }
 void audio_score_release(pb_score_t *s) { pb_score_release(s_pb, s); }
-void audio_players_submit(const pb_player_def_t defs[PB_PLAYERS]) { pb_players_submit(s_pb, defs); }
+bool audio_players_submit(const pb_player_def_t defs[PB_PLAYERS], const pb_sequence_t *seqs) { return pb_players_submit(s_pb, defs, seqs); }
 int audio_voices(void) { return PB_VOICES; }
 
 void audio_set_gain(float gain, int ramp_ms)
@@ -637,13 +652,69 @@ void audio_get_stats(uint32_t *sync_corrections, uint32_t *sd_underruns, uint32_
     *last_error_frames = st.last_err_frames;
 }
 
+/* ---- Effets enregistrés sur la SD (/mapa/fx.bin) ----------------------- */
+#define FX_PATH SDCARD_BASE "/mapa/fx.bin"
+#define FX_TMP SDCARD_BASE "/mapa/fx.tmp"
+#define FX_BAK SDCARD_BASE "/mapa/fx.bak"
+typedef struct {
+    uint32_t magic, version, size;
+    mapa_fx_config_t config;
+} fx_file_t;
+static volatile bool s_fx_dirty;
+
+static void fx_restore(void)
+{
+    if (!sdcard_mounted())
+        return;
+    mapa_file_recover(FX_PATH, FX_BAK);
+    FILE *f = fopen(FX_PATH, "rb");
+    if (!f)
+        return;
+    fx_file_t file;
+    const bool ok = fread(&file, 1, sizeof file, f) == sizeof file && file.magic == 0x4d415058u &&
+                    file.version == MAPA_FX_PROTOCOL_VERSION && file.size == sizeof file.config && mapa_fx_valid(&file.config);
+    fclose(f);
+    if (!ok) {
+        ESP_LOGW(TAG, "effets enregistrés illisibles ou d'une autre version : ignorés");
+        return;
+    }
+    portENTER_CRITICAL(&s_fx_mux);
+    s_fx_config = file.config;
+    s_fx_revision = 0;
+    portEXIT_CRITICAL(&s_fx_mux);
+    ESP_LOGI(TAG, "effets rechargés depuis la SD");
+}
+
+void audio_fx_save_if_changed(void)
+{
+    if (!s_fx_dirty || !sdcard_mounted())
+        return;
+    s_fx_dirty = false;
+    fx_file_t file = {.magic = 0x4d415058u, .version = MAPA_FX_PROTOCOL_VERSION, .size = sizeof file.config};
+    portENTER_CRITICAL(&s_fx_mux);
+    file.config = s_fx_config;
+    portEXIT_CRITICAL(&s_fx_mux);
+    mkdir(SDCARD_BASE "/mapa", 0775);
+    FILE *f = fopen(FX_TMP, "wb");
+    const bool ok = f && fwrite(&file, 1, sizeof file, f) == sizeof file && fflush(f) == 0;
+    if (f)
+        fclose(f);
+    if (!ok || mapa_file_install(FX_TMP, FX_PATH, FX_BAK) != 0) {
+        remove(FX_TMP);
+        ESP_LOGW(TAG, "effets non enregistrés sur la SD");
+    }
+}
+
 bool audio_set_fx(const mapa_fx_config_t *config, int32_t revision)
 {
     if (!mapa_fx_valid(config) || revision < 1 || ((config->modules & MAPA_FX_DELAY) && config->delay && !s_delay_buffer) || ((config->modules & MAPA_FX_REVERB) && config->reverb && !s_reverb_buffer)) return false;
     portENTER_CRITICAL(&s_fx_mux);
+    const bool changed = !mapa_fx_equal(&s_fx_config, config);
     s_fx_config = *config;
     s_fx_revision = revision;
     portEXIT_CRITICAL(&s_fx_mux);
+    if (changed)
+        s_fx_dirty = true;
     return true;
 }
 void audio_get_fx(mapa_fx_config_t *config, int32_t *revision, float *limiter_gain, uint32_t *render_max_us)

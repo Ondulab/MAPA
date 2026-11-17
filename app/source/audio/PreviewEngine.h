@@ -54,7 +54,7 @@ public:
 
     /** Rendu sans carte son (tests) : n trames à 48 kHz, stéréo entrelacé. */
     void renderForTest (float* interleaved, int frames);
-    /** Remplit les anneaux sans attendre le fil (tests). */
+    /** Remplit les anneaux sans attendre le fil (tests) : arrête d'abord le fil de remplissage (un seul producteur). */
     void fillForTest();
 
     static pb_player_def_t toDef (const PlayerSlot& s);

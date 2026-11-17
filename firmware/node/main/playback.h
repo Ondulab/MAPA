@@ -76,6 +76,39 @@ typedef struct {
     int64_t end_us;
 } pb_score_t;
 
+/* ---- Séquences (plan 0.3, lot 4) ------------------------------------------
+ * Programme en blocs compilé en instructions : JOUER (un fichier, ou le dernier
+ * choisi, vitesse et gain tirés dans une plage ; attend la fin du son),
+ * ATTENDRE (durée tirée dans une plage), CHOISIR (hasard, sans répéter le
+ * dernier, dans l'ordre, pondéré), RÉPÉTER n fois ou sans fin, PARFOIS
+ * (probabilité). Hasard à graine : une même graine rejoue le même déroulé. */
+#define PB_SEQ_OPS 32
+#define PB_SEQ_FILES 12
+typedef enum { PB_OP_END = 0, PB_OP_PLAY, PB_OP_WAIT, PB_OP_CHOOSE, PB_OP_REPEAT, PB_OP_LOOP_END, PB_OP_MAYBE } pb_op_t;
+typedef enum { PB_CHOOSE_RANDOM = 0, PB_CHOOSE_NOREPEAT, PB_CHOOSE_ORDER, PB_CHOOSE_WEIGHTED } pb_choose_t;
+
+typedef struct {
+    uint8_t op;
+    uint8_t mode;        /* CHOOSE : pb_choose_t                                         */
+    int8_t file;         /* PLAY : indice de fichier, -1 = le dernier choisi              */
+    uint8_t choices;     /* CHOOSE : nombre d'éléments                                     */
+    int16_t jump;        /* REPEAT, MAYBE : instruction après le bloc ; LOOP_END : le REPEAT */
+    int16_t step;        /* numéro de l'étape dans l'éditeur (affichage)                   */
+    uint32_t count;      /* REPEAT : 0 = sans fin                                         */
+    float a, b;          /* PLAY : vitesse min/max ; WAIT : ms min/max ; MAYBE : probabilité */
+    float c, d;          /* PLAY : gain min/max (linéaire)                                */
+    uint32_t fade_in_ms, fade_out_ms;
+    uint8_t choice[PB_SEQ_FILES];
+    uint8_t weight[PB_SEQ_FILES];
+} pb_seq_op_t;
+
+typedef struct {
+    int n_ops, n_files;
+    uint32_t seed;       /* 0 = nouvelle graine à chaque départ */
+    pb_seq_op_t ops[PB_SEQ_OPS];
+    char files[PB_SEQ_FILES][PB_NAME];
+} pb_sequence_t;
+
 /* ---- Lecteurs ------------------------------------------------------------- */
 typedef struct {
     bool defined;
@@ -88,7 +121,22 @@ typedef struct {
     pb_mode_t mode;
     bool synced;
     int group;          /* 0 = aucun */
+    bool is_seq;        /* séquence : programme dans pb_t::seqs[slot], fichier ignoré */
+    bool autostart;     /* lancé au démarrage de l'oiseau (installation autonome)     */
 } pb_player_def_t;
+
+typedef struct {
+    bool running;
+    int pc;
+    uint32_t rng;
+    int chosen;          /* dernier fichier choisi, -1 = aucun */
+    int last_choice;     /* pour « sans répéter »               */
+    int order_pos;
+    uint64_t clock;      /* trames écoulées hors pause          */
+    uint64_t wake;       /* fin de l'attente en cours           */
+    bool waiting_voice;  /* un son joue, la séquence attend sa fin */
+    uint32_t loops[PB_SEQ_OPS];
+} pb_seq_rt_t;
 
 /* ---- E/S et verrou fournis par la plateforme ------------------------------ */
 typedef struct {
@@ -141,6 +189,7 @@ typedef struct {
     int score_clips;
     int player_state[PB_PLAYERS];
     int64_t player_pos[PB_PLAYERS]; /* trames du fichier                     */
+    int player_step[PB_PLAYERS];    /* séquence : étape en cours, -1 sinon   */
     bool sounding;      /* au moins une voix active                           */
     uint32_t underruns, late_starts, sync_jumps, load_errors;
     float rate_ppm;
@@ -194,6 +243,8 @@ typedef struct {
     pb_voice_t voices[PB_VOICES];
     pb_player_def_t players[PB_PLAYERS];
     pb_player_def_t players_next[PB_PLAYERS];
+    pb_sequence_t seqs[PB_PLAYERS], seqs_next[PB_PLAYERS]; /* séquences : hors des définitions (copies sans pile) */
+    pb_seq_rt_t seq_rt[PB_PLAYERS];
     bool players_pending;
     int player_voice[PB_PLAYERS];   /* -1 = aucune */
     bool player_paused[PB_PLAYERS]; /* pause individuelle */
@@ -244,7 +295,9 @@ bool pb_post(pb_t *pb, const pb_cmd_t *cmd);
 pb_score_t *pb_score_acquire(pb_t *pb); /* tampon libre à remplir, NULL si occupé */
 void pb_score_submit(pb_t *pb, pb_score_t *score);
 void pb_score_release(pb_t *pb, pb_score_t *score); /* abandon sans soumettre */
-void pb_players_submit(pb_t *pb, const pb_player_def_t players[PB_PLAYERS]);
+/* Nouvelles définitions (séquences facultatives : NULL = aucune). Faux si les précédentes ne sont pas encore
+ * appliquées (réessayer au bloc suivant) : rien n'est copié sur la pile de la tâche audio. */
+bool pb_players_submit(pb_t *pb, const pb_player_def_t players[PB_PLAYERS], const pb_sequence_t *seqs);
 void pb_status(pb_t *pb, pb_status_t *out);
 
 /* Durée d'un clip en trames de pièce (INFINITY si boucle ou longueur inconnue). */

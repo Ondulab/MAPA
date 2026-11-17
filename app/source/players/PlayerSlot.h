@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 
 #include <array>
+#include <functional>
 
 #include "mapa_protocol.h"
 
@@ -28,8 +29,30 @@ struct PlayerSlot
     int mode = Toggle;
     bool synced = false;         // départ synchronisé entre oiseaux (sinon immédiat)
     int group = 0;               // groupe exclusif, 0 = aucun
+    bool autostart = false;      // lancé seul au démarrage de l'oiseau (installation sans régie)
+    /** Séquence (plan 0.3, lot 4) : { "seed": n, "steps": [ blocs ] } ; vide = lecteur à fichier. */
+    juce::var sequence;
 
-    bool defined() const { return file.isNotEmpty(); }
+    bool isSequence() const { return sequence.isObject(); }
+    bool defined() const { return file.isNotEmpty() || isSequence(); }
+
+    /** Fichiers cités par la séquence (blocs Jouer et Choisir, imbriqués compris). */
+    juce::StringArray sequenceFiles() const
+    {
+        juce::StringArray out;
+        std::function<void (const juce::var&)> walk = [&] (const juce::var& steps) {
+            if (auto* a = steps.getArray())
+                for (const auto& st : *a)
+                {
+                    if (st.getProperty ("file", "").toString().isNotEmpty()) out.addIfNotAlreadyThere (st.getProperty ("file", "").toString());
+                    if (auto* fs = st.getProperty ("files", {}).getArray())
+                        for (const auto& f : *fs) out.addIfNotAlreadyThere (f.toString());
+                    walk (st.getProperty ("body", {}));
+                }
+        };
+        walk (sequence.getProperty ("steps", {}));
+        return out;
+    }
 
     static const char* modeKey (int m)
     {
@@ -65,6 +88,9 @@ struct PlayerSlot
         o->setProperty ("mode", modeKey (mode));
         o->setProperty ("synced", synced);
         o->setProperty ("group", group);
+        o->setProperty ("autostart", autostart);
+        if (isSequence())
+            o->setProperty ("sequence", juce::JSON::parse (juce::JSON::toString (sequence))); // copie profonde
         return juce::var (o);
     }
 
@@ -92,6 +118,9 @@ struct PlayerSlot
                 s.mode = m;
         s.synced = (bool) v.getProperty ("synced", false);
         s.group = juce::jlimit (0, MAPA_PLAYERS, (int) v.getProperty ("group", 0));
+        s.autostart = (bool) v.getProperty ("autostart", false);
+        if (v.getProperty ("sequence", {}).isObject())
+            s.sequence = juce::JSON::parse (juce::JSON::toString (v.getProperty ("sequence", {})));
         if (! std::isfinite (s.gainDb)) s.gainDb = -6.0f;
         if (! std::isfinite (s.speed)) s.speed = 1.0f;
         return s;
@@ -113,7 +142,11 @@ inline juce::String toBirdJson (const PlayerBank& bank)
             continue;
         auto* o = new juce::DynamicObject();
         o->setProperty ("slot", k);
-        o->setProperty ("file", s.file);
+        if (s.isSequence())
+            o->setProperty ("sequence", s.sequence);
+        else
+            o->setProperty ("file", s.file);
+        o->setProperty ("autostart", s.autostart);
         o->setProperty ("in", s.in);
         o->setProperty ("out", s.out);
         o->setProperty ("loop", s.loop);

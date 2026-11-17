@@ -460,6 +460,7 @@ void NodeManager::handleVoices (const mapa_osc_msg_t& m, const juce::String& ip,
             {
                 n.playerState[(size_t) k] = mapa_osc_get_i32 (&m, 7 + 2 * k, 0);
                 n.playerPos[(size_t) k] = mapa_osc_get_i64 (&m, 8 + 2 * k, 0);
+                n.playerStep[(size_t) k] = mapa_osc_get_i32 (&m, 7 + 2 * MAPA_PLAYERS + k, -1);
             }
             n.voicesMs = nowMs();
             // point d'arrêt atteint par un oiseau qui a bien la lecture courante : la pièce attend un GO

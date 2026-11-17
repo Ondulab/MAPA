@@ -45,7 +45,8 @@ extern "C" {
 #define MAPA_OSC_KEY        "/mapa/key"
 /* [v2] /mapa/voices  i:transport_rev i:trig_rev s:score_sha h:piece_pos_us
  *        i:hold i:free_voices i:refused  puis pour chaque lecteur
- *        0..MAPA_PLAYERS-1 : i:state h:pos_frames              (10 Hz)
+ *        0..MAPA_PLAYERS-1 : i:state h:pos_frames, puis pour chaque lecteur
+ *        i:step (étape de séquence en cours, -1 sinon)               (10 Hz)
  *   state lecteur : 0 arrêté, 1 chargement, 2 lecture, 3 pause ; hold -1 = aucun */
 #define MAPA_OSC_VOICES     "/mapa/voices"
 

@@ -3,6 +3,7 @@
 #include "core/Text.h"
 #include "files/FileSyncService.h"
 #include "mapa_protocol.h"
+#include "score_json.h"
 
 namespace
 {
@@ -134,10 +135,19 @@ std::vector<std::shared_ptr<PreviewEngine::Bird>> PreviewEngine::snapshot() cons
 
 void PreviewEngine::setPlayers (const juce::String& mac, const PlayerBank& bank)
 {
-    pb_player_def_t defs[PB_PLAYERS];
-    for (int k = 0; k < PB_PLAYERS; ++k)
-        defs[k] = toDef (bank[(size_t) k]);
-    pb_players_submit (&bird (mac, true)->pb, defs);
+    // même lecture que l'oiseau : le document mapa-players passe par score_json.c (séquences comprises)
+    const auto json = PlayerDoc::toBirdJson (bank);
+    std::vector<pb_player_def_t> defs (PB_PLAYERS);
+    std::vector<pb_sequence_t> seqs (PB_PLAYERS);
+    char err[160] = "";
+    if (pb_players_parse (json.toRawUTF8(), json.getNumBytesAsUTF8(), defs.data(), seqs.data(), err, sizeof err) != 0)
+    {
+        juce::Logger::writeToLog ("Pré-écoute : lecteurs refusés : "_u8 + juce::String::fromUTF8 (err));
+        return;
+    }
+    auto* b = bird (mac, true);
+    for (int tries = 0; tries < 50 && ! pb_players_submit (&b->pb, defs.data(), seqs.data()); ++tries)
+        juce::Thread::sleep (2); // les précédents s'appliquent au bloc suivant
 }
 
 void PreviewEngine::setScore (const juce::String& mac, const std::vector<pb_clip_t>& clips,
@@ -285,6 +295,9 @@ void PreviewEngine::run()
 
 void PreviewEngine::fillForTest()
 {
+    // un seul producteur par anneau : en test, le fil de remplissage s'arrête et le test remplit lui-même
+    if (isThreadRunning())
+        stopThread (2000);
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     IoCtx ctx { &files, &formats };

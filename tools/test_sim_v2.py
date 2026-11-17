@@ -70,7 +70,7 @@ def main():
     h.pump(1.5)
     check(h.hello and len(h.hello) == 18 and h.hello[16] == 4 and h.hello[17] == h.node.http_port,
           "hello v2 : voix et port HTTP")
-    check(h.voices is not None and len(h.voices) == 7 + 2 * sim.PLAYERS, "/mapa/voices à 23 arguments")
+    check(h.voices is not None and len(h.voices) == 7 + 3 * sim.PLAYERS, "/mapa/voices à 31 arguments")
 
     score = json.dumps({"format": "mapa-score", "version": 1, "voices_reserved": 1,
                         "clips": [{"id": 1, "file": "nappe.wav", "at_us": 0, "len": 480000}],

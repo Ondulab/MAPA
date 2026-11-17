@@ -38,6 +38,7 @@ struct NodeInfo
     int hold = -1, freeVoices = 0, refused = 0;
     std::array<int, MAPA_PLAYERS> playerState {};
     std::array<juce::int64, MAPA_PLAYERS> playerPos {};
+    std::array<int, MAPA_PLAYERS> playerStep {}; // séquence : étape en cours, -1 sinon
     double voicesMs = 0;          // dernier /mapa/voices
     double transportSentMs = 0;   // dernier envoi de l'état de transport
 

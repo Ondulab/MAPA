@@ -39,7 +39,7 @@ void audio_status(pb_status_t *out);
 pb_score_t *audio_score_acquire(void);
 void audio_score_submit(pb_score_t *score);
 void audio_score_release(pb_score_t *score);
-void audio_players_submit(const pb_player_def_t defs[PB_PLAYERS]);
+bool audio_players_submit(const pb_player_def_t defs[PB_PLAYERS], const pb_sequence_t *seqs);
 int audio_voices(void);
 
 mapa_state_t audio_state(void);
@@ -54,4 +54,6 @@ void audio_get_stats(uint32_t *sync_corrections, uint32_t *sd_underruns, uint32_
 bool audio_set_fx(const mapa_fx_config_t *config, int32_t revision);
 void audio_get_fx(mapa_fx_config_t *config, int32_t *revision, float *limiter_gain, uint32_t *render_max_us);
 
-int audio_fx_capabilities(void); /* bit 0 : correction, bit 1 : délai (PSRAM) */
+int audio_fx_capabilities(void);
+/* Écrit les effets sur la SD s'ils ont changé (appelé toutes les 2 s par la tâche réseau). */
+void audio_fx_save_if_changed(void); /* bit 0 : correction, bit 1 : délai (PSRAM) */
