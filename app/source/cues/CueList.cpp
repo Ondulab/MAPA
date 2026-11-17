@@ -165,3 +165,15 @@ void CueList::fromVar (const juce::var& v)
             list.push_back (c);
         }
 }
+
+void CueList::rekey (const juce::String& from, const juce::String& to)
+{
+    for (auto& c : list)
+        if (auto it = c.levels.find (from); it != c.levels.end())
+        {
+            const float db = it->second;
+            c.levels.erase (it);
+            c.levels[to] = db;
+        }
+    changed();
+}

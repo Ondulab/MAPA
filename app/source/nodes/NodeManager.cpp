@@ -534,6 +534,56 @@ void NodeManager::forgetNode (const juce::String& mac)
                  nodes.end());
     dirty = true;
 }
+juce::String NodeManager::addVirtualRole (const juce::String& name)
+{
+    const juce::ScopedLock sl (lock);
+    NodeInfo n;
+    n.mac = "role-" + juce::Uuid().toString().substring (0, 8);
+    n.name = name.substring (0, 31);
+    n.colour = MapaTheme::nodePalette ((int) nodes.size());
+    n.x = 2.0f + 2.0f * (float) (nodes.size() % 9);
+    n.y = 2.0f + 2.0f * (float) (nodes.size() / 9 % 6);
+    nodes.push_back (n);
+    dirty = true;
+    return n.mac;
+}
+
+bool NodeManager::assignCard (const juce::String& role, const juce::String& cardMac)
+{
+    juce::String roleName;
+    {
+        const juce::ScopedLock sl (lock);
+        if (role == cardMac || cardMac.startsWith ("role-")) return false;
+        auto r = std::find_if (nodes.begin(), nodes.end(), [&] (const NodeInfo& n) { return n.mac == role; });
+        auto c = std::find_if (nodes.begin(), nodes.end(), [&] (const NodeInfo& n) { return n.mac == cardMac; });
+        if (r == nodes.end() || c == nodes.end()) return false;
+        // identité réseau et état remonté : ceux de la carte
+        r->mac = c->mac;
+        r->ip = c->ip; r->port = c->port; r->fw = c->fw; r->nodeName = c->nodeName; r->defaultFile = c->defaultFile;
+        r->rssi = c->rssi; r->batMv = c->batMv; r->sdFreeMb = c->sdFreeMb; r->state = c->state; r->codec = c->codec;
+        r->psramKb = c->psramKb; r->proto = c->proto; r->offsetUs = c->offsetUs; r->rttUs = c->rttUs;
+        r->lastSeenMs = c->lastSeenMs; r->everSeen = c->everSeen; r->voices = c->voices; r->httpPort = c->httpPort;
+        r->fxProtocol = c->fxProtocol; r->fxCapabilities = c->fxCapabilities;
+        r->transportAck = r->trigAck = 0; r->scoreSha.clear(); r->transportSentMs = 0;
+        r->fxAck = 0; r->fxChangedMs = nowMs(); r->fxReapplyPending = true;
+        roleName = r->displayName();
+        const auto keep = r->mac;
+        nodes.erase (std::remove_if (nodes.begin(), nodes.end(), [&] (const NodeInfo& n) { return n.mac == keep && &n != &*r; }),
+                     nodes.end());
+        if (auto* n = findLocked (keep))
+        {
+            sendConfigLocked (*n);    // le nom et la couleur du rôle
+            sendAudioOutLocked (*n);
+            sendFxLocked (*n);
+            sendGainLocked (*n, 0);
+            sendTransportLocked (*n);
+        }
+        dirty = true;
+    }
+    log ("« "_u8 + roleName + " » joue désormais sur la carte "_u8 + cardMac);
+    return true;
+}
+
 void NodeManager::replaceSessionNodes (std::vector<NodeInfo> replacement)
 {
     stopAll (100, true);

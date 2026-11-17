@@ -48,6 +48,8 @@ public:
     void setTransport (int index, Cue::Transport t);
 
     juce::String levelsSummary (int index) const;
+    /** Un oiseau change de clé (rôle associé à une carte) : ses niveaux suivent. */
+    void rekey (const juce::String& from, const juce::String& to);
 
     juce::var toVar() const;
     void fromVar (const juce::var& v);

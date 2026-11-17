@@ -253,3 +253,12 @@ void MidiLearn::fromVar (const juce::var& v)
             mapping.emplace (key, t);
         }
 }
+
+void MidiLearn::rekey (const juce::String& from, const juce::String& to)
+{
+    bool any = false;
+    for (auto& [key, t] : mapping)
+        if (t.mac == from) { t.mac = to; any = true; }
+    if (any && onMappingChanged)
+        onMappingChanged();
+}

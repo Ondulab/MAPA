@@ -54,7 +54,7 @@ private:
     juce::TextButton syncButton { "Synchroniser tout" }, cancelButton { "Annuler" };
     juce::ToggleButton detailsButton { "Détails techniques"_u8 };
     juce::TextButton identifyButton { "Identifier" }, renameButton { "Renommer…"_u8 }, forgetButton { "Oublier…"_u8 };
-    juce::TextButton cardButton { "Carte SD…"_u8 };
+    juce::TextButton cardButton { "Carte SD…"_u8 }, planButton { "Prévoir un oiseau"_u8 };
     void exportCard();
     juce::TextButton firmwareButton, wifiButton, usbButton;
     std::unique_ptr<juce::FileChooser> chooser;

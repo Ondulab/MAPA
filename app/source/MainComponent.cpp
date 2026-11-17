@@ -46,6 +46,14 @@ MainComponent::MainComponent()
     auto* plan = new PlanView (ctx);
     auto* nodesView = new NodesView (ctx);
     ctx.onRenameRequest = [this] (const juce::String& mac) { requestRename (mac); };
+    ctx.onAssignCard = [this] (const juce::String& role, const juce::String& card) {
+        if (! nodes.assignCard (role, card)) return;
+        cues.rekey (role, card);
+        midi.rekey (role, card);
+        if (ctx.selectedMac == role) ctx.selectedMac = card;
+        preview.forget (role);
+        saveSession();
+    };
     tabs.addTab ("Plan", kBg, plan, true);
     mixer = new MixerView (ctx);
     tabs.addTab ("Mixer", kBg, mixer, true);

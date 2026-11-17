@@ -13,7 +13,7 @@
  */
 namespace NodeMenu
 {
-enum Ids { kIdentify = 1, kRename = 2, kColourFirst = 100, kEffects = 400, kSelectMidi = 500, kClearSelectMidi = 501, kForget = 600 };
+enum Ids { kIdentify = 1, kRename = 2, kColourFirst = 100, kEffects = 400, kSelectMidi = 500, kClearSelectMidi = 501, kForget = 600, kCardFirst = 700 };
 
 struct Options
 {
@@ -53,6 +53,20 @@ inline juce::PopupMenu build (AppContext& ctx, const NodeInfo& n, Options o = {}
     }
     m.addSubMenu ("Sortie audio", audioOutMenu (n));
     m.addItem (kEffects, "Effets…"_u8);
+    {
+        // rôle ↔ carte : associer un rôle prévu, ou remplacer une carte en panne (plan 0.3, E2, E30)
+        juce::PopupMenu cards;
+        const auto snap = ctx.nodes.snapshot();
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < (int) snap.size(); ++i)
+        {
+            const auto& c = snap[(size_t) i];
+            if (c.mac == n.mac || c.isVirtual()) continue;
+            cards.addItem (kCardFirst + i, c.displayName() + " · " + c.mac.getLastCharacters (8)
+                           + (c.isOnline (now, ctx.nodes.timeoutMs()) ? juce::String() : " (hors ligne)"_u8));
+        }
+        m.addSubMenu (n.isVirtual() ? "Associer à la carte"_u8 : "Remplacer la carte par"_u8, cards, cards.getNumItems() > 0);
+    }
     m.addSeparator();
     const auto desc = ctx.midi.describe ({ MidiLearn::Target::SelectNode, n.mac });
     m.addItem (kSelectMidi, "Sélectionner par MIDI…"_u8 + (desc.isNotEmpty() ? "  [" + desc + "]" : juce::String()));
@@ -74,6 +88,20 @@ inline bool handle (AppContext& ctx, const NodeInfo& n, int id, juce::Component*
     if (id == kEffects) { if (ctx.onEffectsRequest) ctx.onEffectsRequest (n.mac); return true; }
     if (id == kSelectMidi) { ctx.midi.startLearn ({ MidiLearn::Target::SelectNode, n.mac }); return true; }
     if (id == kClearSelectMidi) { ctx.midi.clear ({ MidiLearn::Target::SelectNode, n.mac }); return true; }
+    if (id >= kCardFirst && id < kCardFirst + 200)
+    {
+        const auto snap = ctx.nodes.snapshot();
+        const int i = id - kCardFirst;
+        if (i < 0 || i >= (int) snap.size()) return true;
+        const auto card = snap[(size_t) i];
+        const auto role = n.mac;
+        auto onAssign = ctx.onAssignCard;
+        MapaDialog::confirm (parent, "« "_u8 + n.displayName() + " » sur la carte « "_u8 + card.displayName() + " » ?"_u8,
+                             "Le rôle garde sa place, ses lecteurs, ses effets, ses cues et ses affectations MIDI ; il reprend l’identité réseau de la carte. "
+                             "Les réglages propres de « "_u8 + card.displayName() + " » sont abandonnés."_u8,
+                             "Associer", [onAssign, role, mac = card.mac] (bool ok) { if (ok && onAssign) onAssign (role, mac); });
+        return true;
+    }
     if (id == kForget)
     {
         auto& nodes = ctx.nodes;

@@ -43,6 +43,11 @@ public:
     void replaceSessionNodes (std::vector<NodeInfo> replacement);
     /** Supprime un nœud de la session (ne fait rien côté nœud). */
     void forgetNode (const juce::String& mac);
+    /** Rôle d'oiseau prévu, sans carte (plan 0.3, E1). Retourne sa clé « role-… ». */
+    juce::String addVirtualRole (const juce::String& name);
+    /** Le rôle `role` prend la carte `cardMac` (E2, E30) : il garde ses réglages, lecteurs et effets, reprend l'identité
+     *  réseau de la carte ; l'entrée propre de la carte est retirée. Faux si l'un des deux manque. */
+    bool assignCard (const juce::String& role, const juce::String& cardMac);
 
     // --- réglages maître (déclenchent les envois nécessaires)
     void setGainDb (const juce::String& mac, float db, int rampMs = 40);

@@ -247,6 +247,31 @@ static void testPreview()
     std::cout<<"Preview: bird engine on the Mac, pad and score clip rendered from the library"<<std::endl;
 }
 
+// Rôle prévu associé à une carte, puis carte remplacée : réglages, lecteurs, cues et MIDI suivent le rôle.
+static void testRoles()
+{
+    NodeManager nm;CueList cues(nm);MidiLearn midi(false);
+    NodeInfo card;card.mac="70:4b:ca:00:00:aa";card.name="carte neuve";card.gainDb=0;nm.addKnownNode(card);
+    const auto role=nm.addVirtualRole("Rouge-gorge");
+    require(role.startsWith("role-")&&nm.snapshot().size()==2,"virtual role created");
+    PlayerSlot p;p.file="appel.wav";nm.setPlayerSlot(role,2,p);nm.setGainDb(role,-12);
+    const int cue=cues.addFromCurrentState(-1);require(cue>=0,"cue with the role level");
+    midi.assignCC({MidiLearn::Target::NodeGain,role},1,7);
+    require(nm.assignCard(role,card.mac),"role takes the card");
+    cues.rekey(role,card.mac);midi.rekey(role,card.mac);
+    const auto snap=nm.snapshot();
+    require(snap.size()==1&&snap[0].mac==card.mac&&snap[0].name=="Rouge-gorge"&&snap[0].gainDb==-12.0f,"role settings kept, card entry merged");
+    require(snap[0].players[2].file=="appel.wav","players kept");
+    require(cues.levelsSummary(cue).isNotEmpty()&&cues.cues()[(size_t)cue].levels.count(card.mac)==1,"cue levels follow the role");
+    require(midi.describe({MidiLearn::Target::NodeGain,card.mac})=="CC7 ch1","MIDI mapping follows the role");
+    // carte en panne remplacée par une autre
+    NodeInfo spare;spare.mac="70:4b:ca:00:00:bb";nm.addKnownNode(spare);
+    require(nm.assignCard(card.mac,spare.mac)&&nm.snapshot().size()==1&&nm.snapshot()[0].mac==spare.mac
+            &&nm.snapshot()[0].name=="Rouge-gorge","broken card replaced");
+    require(!nm.assignCard(spare.mac,"role-absent"),"cannot assign a virtual key as a card");
+    std::cout<<"Roles: planned bird associated with a card, card replaced, cues and MIDI follow"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -254,6 +279,7 @@ int main(int argc,char** argv)
     testStopReconciliation();
     testConversion();
     testPreview();
+    testRoles();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

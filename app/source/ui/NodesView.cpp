@@ -138,6 +138,12 @@ NodesView::NodesView (AppContext& c) : ctx (c)
     syncButton.setTooltip ("Envoie à chaque oiseau les fichiers de ses lecteurs et de son montage, seulement s’ils manquent ou ont changé (oiseaux au repos)"_u8);
     cardButton.setTooltip ("Écrit sur une carte SD branchée au Mac les fichiers, les lecteurs et la partition de l’oiseau sélectionné"_u8);
     cardButton.onClick = [this] { exportCard(); };
+    planButton.setTooltip ("Ajoute un rôle d’oiseau sans carte : on le place, on lui donne lecteurs et montage, puis on l’associe à une carte sur place (menu de l’oiseau)"_u8);
+    planButton.onClick = [this] {
+        int count = 1;
+        for (const auto& n : ctx.nodes.snapshot()) count += n.isVirtual() ? 1 : 0;
+        ctx.selectedMac = ctx.nodes.addVirtualRole ("Oiseau prévu "_u8 + juce::String (count));
+    };
     syncButton.onClick = [this] { ctx.files.syncAll(); };
     cancelButton.onClick = [this] { ctx.files.cancelAll(); };
     detailsButton.setTooltip ("Afficher l’adresse, la qualité du lien et le matériel de chaque oiseau"_u8);
@@ -156,7 +162,7 @@ NodesView::NodesView (AppContext& c) : ctx (c)
     usbButton.setButtonText ("Flasher par USB…"_u8);
     usbButton.setTooltip ("Installe le firmware et règle le Wi-Fi d’un oiseau branché en USB"_u8);
     usbButton.onClick = [this] { flashUsb(); };
-    for (auto* b : { &addButton, &removeButton, &syncButton, &cancelButton, &identifyButton, &renameButton, &forgetButton, &cardButton, &firmwareButton, &wifiButton, &usbButton })
+    for (auto* b : { &addButton, &removeButton, &syncButton, &cancelButton, &identifyButton, &renameButton, &forgetButton, &cardButton, &planButton, &firmwareButton, &wifiButton, &usbButton })
         addAndMakeVisible (b);
     addAndMakeVisible (detailsButton);
 
@@ -234,7 +240,7 @@ void NodesView::resized()
     r.removeFromTop (kGap);
 
     auto bar = r.removeFromBottom (kControlH + 4);
-    for (auto* b : { &identifyButton, &renameButton, &forgetButton, &cardButton }) { b->setBounds (bar.removeFromLeft (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); bar.removeFromLeft (kGap); }
+    for (auto* b : { &identifyButton, &renameButton, &forgetButton, &cardButton, &planButton }) { b->setBounds (bar.removeFromLeft (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); bar.removeFromLeft (kGap); }
     for (auto* b : { &firmwareButton, &wifiButton, &usbButton }) { b->setBounds (bar.removeFromRight (textW (*b, 2 * kHPad + 4)).reduced (0, 2)); bar.removeFromRight (kGap); }
     hint.setBounds (r.removeFromBottom (20));
     r.removeFromBottom (4);

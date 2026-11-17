@@ -35,6 +35,8 @@ struct AppContext
     /** « Effets… » d'un oiseau : le sélectionne, affiche le mixer et déplie le panneau Effets. */
     std::function<void (const juce::String&)> onEffectsRequest;
     std::function<void (const juce::String&)> onRenameRequest;
+    /** Le rôle `role` prend la carte `card` (menu d'un oiseau) : clés des cues, du MIDI et de la sélection mises à jour. */
+    std::function<void (const juce::String& role, const juce::String& card)> onAssignCard;
 
     /** Presse-papiers des effets : un module (0..4) ou la chaîne entière (-1), avec le nom de l'oiseau source. */
     struct FxClipboard

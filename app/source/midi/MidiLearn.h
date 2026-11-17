@@ -57,6 +57,8 @@ public:
 
     juce::var toVar() const;
     void fromVar (const juce::var& v);
+    /** Un oiseau change de clé (rôle associé à une carte) : ses affectations suivent. */
+    void rekey (const juce::String& from, const juce::String& to);
 
     /** norm : 0..1 ; -1 = basculer une activation à la note-on. Thread message. */
     std::function<void (const Target&, float norm)> onControl;
