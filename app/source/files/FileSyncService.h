@@ -22,11 +22,15 @@ class FileSyncService : private juce::Thread
 public:
     struct LibraryItem
     {
-        juce::File file;
-        juce::String name;   // nom sur la SD
+        juce::File file;       // fichier envoyé aux oiseaux (WAV 48 kHz)
+        juce::File sourceFile; // fichier importé (identique à `file` s'il n'a pas fallu le convertir)
+        juce::String name;     // nom sur la SD
         juce::int64 size = 0;
-        juce::String format; // "48 kHz · 16 bits · mono · 10:00"
-        bool valid = false;  // WAV lisible
+        juce::int64 frames = 0;
+        int channels = 0;
+        bool converted = false;
+        juce::String format;   // "48 kHz · 24 bits · mono · 10:00"
+        bool valid = false;    // WAV 48 kHz lisible par l'oiseau
     };
 
     struct RemoteListing

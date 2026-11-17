@@ -56,7 +56,8 @@ private:
     RoomSettings room;
     FileSyncService files { nodes };
     CueList cues { nodes };
-    AppContext ctx { nodes, midi, room, files, cues };
+    DocSync docs { nodes };
+    AppContext ctx { nodes, midi, room, files, cues, docs };
 
     HeaderBar header { ctx };
     MasterStrip master { ctx };

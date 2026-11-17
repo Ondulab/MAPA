@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "ui/PlayersView.h"
 #include "core/Text.h"
 #include "nodes/FxParameters.h"
 #include "MapaVersion.h"
@@ -48,6 +49,7 @@ MainComponent::MainComponent()
     tabs.addTab ("Plan", kBg, plan, true);
     mixer = new MixerView (ctx);
     tabs.addTab ("Mixer", kBg, mixer, true);
+    tabs.addTab ("Lecteurs", kBg, new PlayersView (ctx), true);
     tabs.addTab ("Cues", kBg, new CuesView (ctx), true);
     tabs.addTab ("Oiseaux", kBg, nodesView, true);
     tabs.setTabBarDepth (kTabH);

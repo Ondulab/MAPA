@@ -11,6 +11,7 @@
 #include "nodes/DocSync.h"
 #include "files/FileSyncService.h"
 #include "cues/CueList.h"
+#include "files/AudioConvert.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
 #include <iostream>
@@ -138,11 +139,43 @@ static int transportV2Probe()
     return 0;
 }
 
+// Import : un AIFF 44,1 kHz devient un WAV 48 kHz 24 bits, même durée, même hauteur.
+static void testConversion()
+{
+    juce::AudioFormatManager fm;fm.registerBasicFormats();
+    const auto dir=juce::File::createTempFile("mapa-convert");dir.createDirectory();
+    const auto src=dir.getChildFile("la440.aiff"),dst=dir.getChildFile("la440.wav");
+    {
+        std::unique_ptr<juce::OutputStream> os=std::make_unique<juce::FileOutputStream>(src);
+        juce::AiffAudioFormat aiff;
+        auto w=aiff.createWriterFor(os,juce::AudioFormatWriterOptions{}.withSampleRate(44100).withNumChannels(1).withBitsPerSample(16));
+        require(w!=nullptr,"test AIFF writer");
+        juce::AudioBuffer<float> b(1,44100);
+        for(int i=0;i<44100;++i)b.setSample(0,i,0.5f*std::sin(2.0*juce::MathConstants<double>::pi*440.0*i/44100.0));
+        w->writeFromAudioSampleBuffer(b,0,44100);
+    }
+    const auto in=AudioConvert::probe(fm,src);
+    require(in&&!AudioConvert::birdReady(*in,src),"AIFF 44.1 kHz needs conversion");
+    require(AudioConvert::convert(fm,src,dst).isEmpty(),"conversion succeeds");
+    const auto out=AudioConvert::probe(fm,dst);
+    require(out&&AudioConvert::birdReady(*out,dst)&&out->bits==24&&out->sampleRate==48000.0,"converted to WAV 48 kHz 24 bits");
+    if(std::llabs(out->frames-48000)>4)std::cerr<<"frames="<<out->frames<<std::endl;
+    require(std::llabs(out->frames-48000)<=4,"duration preserved (1 s)");
+    std::unique_ptr<juce::AudioFormatReader> r{fm.createReaderFor(dst)};
+    juce::AudioBuffer<float> b(1,48000);r->read(&b,0,48000,0,true,false);
+    int crossings=0;for(int i=1000;i<47000;++i)if(b.getSample(0,i-1)<0&&b.getSample(0,i)>=0)++crossings;
+    if(std::abs(crossings-422)>2)std::cerr<<"crossings="<<crossings<<std::endl;
+    require(std::abs(crossings-422)<=2,"pitch preserved (440 Hz : 46000 samples at 48 kHz = 422 cycles)");
+    dir.deleteRecursively();
+    std::cout<<"Import: AIFF 44.1 kHz converted to WAV 48 kHz 24 bits, duration and pitch preserved"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     if(argc>1&&juce::String(argv[1])=="--transport-v2")return transportV2Probe();
     testStopReconciliation();
+    testConversion();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

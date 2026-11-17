@@ -6,6 +6,7 @@
 #include "files/FileSyncService.h"
 #include "midi/MidiLearn.h"
 #include "nodes/NodeManager.h"
+#include "nodes/DocSync.h"
 #include "project/ProjectStore.h"
 #include "mapa_fx.h"
 #include <map>
@@ -17,14 +18,15 @@ juce::PropertiesFile& sessionPrefs();
 /** Ce que partagent les vues : modèles + sélection courante (thread message). */
 struct AppContext
 {
-    AppContext (NodeManager& n, MidiLearn& m, RoomSettings& r, FileSyncService& f, CueList& c)
-        : nodes (n), midi (m), room (r), files (f), cues (c) {}
+    AppContext (NodeManager& n, MidiLearn& m, RoomSettings& r, FileSyncService& f, CueList& c, DocSync& d)
+        : nodes (n), midi (m), room (r), files (f), cues (c), docs (d) {}
 
     NodeManager& nodes;
     MidiLearn& midi;
     RoomSettings& room;
     FileSyncService& files;
     CueList& cues;
+    DocSync& docs;
     juce::String selectedMac;
     /** Affectation guidée en cours : consigne de l'étape (« 3/10 · tournez le contrôle pour… »), vide sinon. */
     juce::String guidedLearnText;

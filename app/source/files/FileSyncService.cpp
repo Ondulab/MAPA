@@ -3,6 +3,7 @@
 #include "core/Text.h"
 #include "files/HttpClient.h"
 #include "files/FileSyncJob.h"
+#include "files/AudioConvert.h"
 #include "nodes/NodeManager.h"
 #include "mapa_protocol.h"
 
@@ -43,35 +44,57 @@ juce::StringArray FileSyncService::addFiles (const juce::Array<juce::File>& file
     {
         if (! f.existsAsFile())
             continue;
-        const auto name = f.getFileName();
-        if (! isValidRemoteName (name))
+        const auto info = AudioConvert::probe (formats, f);
+        if (! info)
         {
-            errors.add (name + " : nom invalide pour la SD"_u8);
+            errors.add (f.getFileName() + " : fichier audio illisible"_u8);
             continue;
         }
         LibraryItem it;
+        it.sourceFile = f;
         it.file = f;
-        it.name = name;
-        it.size = f.getSize();
-        if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) })
+        auto finalInfo = *info;
+        if (! AudioConvert::birdReady (*info, f))
         {
-            const double secs = (double) r->lengthInSamples / r->sampleRate;
-            it.valid = f.hasFileExtension ("wav");
-            it.format = juce::String (r->sampleRate / 1000.0, 1) + " kHz · "_u8 + juce::String ((int) r->bitsPerSample)
-                        + " bits · "_u8 + (r->numChannels == 1 ? "mono" : juce::String ((int) r->numChannels) + " can.")
-                        + " · "_u8 + juce::String::formatted ("%d:%02d", (int) secs / 60, (int) secs % 60);
-            if (! it.valid)
-                errors.add (name + " : seul le format WAV est accepté"_u8);
-            else if (r->sampleRate != 48000.0 && r->sampleRate != 44100.0)
-                errors.add (name + " : " + juce::String (r->sampleRate) + " Hz, 48 kHz conseillé"_u8);
+            // conversion en WAV 48 kHz 24 bits (réutilisée si elle est plus récente que la source)
+            const auto dst = AudioConvert::libraryFolder().getChildFile (f.getFileNameWithoutExtension() + ".wav");
+            const bool fresh = dst.existsAsFile() && dst.getLastModificationTime() >= f.getLastModificationTime();
+            if (! fresh)
+            {
+                nodes.log ("Bibliothèque : conversion de « "_u8 + f.getFileName() + " » en WAV 48 kHz…"_u8);
+                if (const auto err = AudioConvert::convert (formats, f, dst); err.isNotEmpty())
+                {
+                    errors.add (f.getFileName() + " : conversion impossible ("_u8 + err + ")");
+                    continue;
+                }
+            }
+            const auto converted = AudioConvert::probe (formats, dst);
+            if (! converted)
+            {
+                errors.add (f.getFileName() + " : fichier converti illisible"_u8);
+                continue;
+            }
+            it.file = dst;
+            it.converted = true;
+            finalInfo = *converted;
         }
-        else
+        it.name = it.file.getFileName();
+        if (! isValidRemoteName (it.name))
         {
-            errors.add (name + " : fichier audio illisible"_u8);
+            errors.add (it.name + " : nom invalide pour la SD (caractères / \\ : * ? \" < > | ou trop long)"_u8);
             continue;
         }
+        it.size = it.file.getSize();
+        it.frames = finalInfo.frames;
+        it.channels = finalInfo.channels;
+        it.valid = AudioConvert::birdReady (finalInfo, it.file);
+        const double secs = (double) finalInfo.frames / finalInfo.sampleRate;
+        it.format = juce::String (finalInfo.sampleRate / 1000.0, 1) + " kHz · "_u8 + juce::String (finalInfo.bits)
+                    + " bits · "_u8 + (finalInfo.channels == 1 ? "mono" : juce::String (finalInfo.channels) + " can.")
+                    + " · "_u8 + juce::String::formatted ("%d:%02d", (int) secs / 60, (int) secs % 60)
+                    + (it.converted ? " · converti"_u8 : juce::String());
         const juce::ScopedLock sl (lock);
-        auto existing = std::find_if (items.begin(), items.end(), [&] (auto& x) { return x.name == name; });
+        auto existing = std::find_if (items.begin(), items.end(), [&] (auto& x) { return x.name == it.name; });
         if (existing != items.end())
             *existing = it; // même nom : remplace
         else
@@ -102,10 +125,11 @@ const FileSyncService::LibraryItem* FileSyncService::findLocked (const juce::Str
 
 juce::var FileSyncService::libraryToVar() const
 {
+    // le fichier importé : la conversion est refaite (ou retrouvée à jour) à l'ouverture
     juce::Array<juce::var> arr;
     const juce::ScopedLock sl (lock);
     for (auto& it : items)
-        arr.add (it.file.getFullPathName());
+        arr.add (it.sourceFile.getFullPathName());
     return arr;
 }
 

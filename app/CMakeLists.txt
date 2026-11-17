@@ -71,6 +71,8 @@ target_sources(MapaMaster PRIVATE
     source/files/HttpClient.cpp
     source/files/FileSyncService.cpp
     source/files/FileSyncJob.cpp
+    source/files/AudioConvert.cpp
+    source/ui/PlayersView.cpp
     source/ui/CuesView.cpp
     source/cues/CueList.cpp
     source/ui/HeaderBar.cpp
