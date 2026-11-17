@@ -38,6 +38,7 @@ private:
     uint32_t sourceAt (juce::Point<float> p) const;
     void showSourceMenu (uint32_t id);
     void editSource (uint32_t id);
+    void toggleLive();
     uint32_t dragSource = 0, drawingSource = 0;
     juce::Point<float> sourceDragOffset, sourceDragStartRoom;
     std::vector<juce::Point<float>> drawPoints; // trajectoire en cours de tracé (mètres)

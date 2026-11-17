@@ -79,6 +79,10 @@ echo "== voix de lecture (plan 0.3)"
 cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_voice.c" \
     "$ROOT/firmware/node/main/voice.c" -lm -o "$OUT/voice"
 "$OUT/voice"
+echo "== flux diffusé : ADPCM, paquets, tampon de gigue (plan 0.3, lot 5)"
+cc "${CFLAGS[@]}" -I"$ROOT/protocol" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_stream_rx.c" \
+    "$ROOT/firmware/node/main/stream_rx.c" "$ROOT/protocol/mapa_stream.c" -lm -o "$OUT/stream"
+"$OUT/stream"
 echo "== moteur multi-voix (plan 0.3)"
 cc "${CFLAGS[@]}" -I"$ROOT/firmware/node/main" "$ROOT/firmware/node/test/test_playback.c" \
     "$ROOT/firmware/node/main/playback.c" "$ROOT/firmware/node/main/voice.c" -lm -o "$OUT/playback"

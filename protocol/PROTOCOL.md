@@ -8,7 +8,7 @@ Source de vérité des constantes : [`mapa_protocol.h`](mapa_protocol.h). Codec 
 |---|---|---|
 | 9000 | OSC/UDP | maître → nœud (le nœud écoute) |
 | 9001 | OSC/UDP | nœud → maître (le maître écoute, broadcast accepté) |
-| 9100 | UDP binaire | flux audio, mode 3 (pas encore implémenté) |
+| 9100 | UDP binaire | flux audio diffusé en direct (firmware 0.3.0, voie C de la spatialisation) |
 | 80 | HTTP | fichiers, OTA, état |
 
 **Règle d'adressage** : le maître répond toujours à l'adresse:port **source** du paquet reçu. Plusieurs faux nœuds peuvent ainsi tourner sur une même machine (`mapa_cli.py simulate`).
@@ -147,11 +147,34 @@ Partition : l'oiseau attribue lui-même ses voix. Le maître garantit qu'au plus
 
 Compatibilité : `/mapa/play` devient une partition à un clip (fichier ou défaut de la SD, boucle) suivie d'un PLAY ; `/mapa/stop` un STOP. Les fichiers d'une autre fréquence que 48 kHz sont lus à vitesse compensée (la sortie reste à 48 kHz) ; l'app les convertit à l'import.
 
-## Flux audio, mode 3 (réservé)
+## Flux audio diffusé (UDP 9100, firmware 0.3.0)
 
-Voir aussi la console USB ci-dessous, indépendante du réseau OSC/HTTP.
+Le Mac diffuse une entrée audio en direct (sources « Direct » du plan). **Un flux mono par oiseau**, déjà mixé par le Mac (gains DBAP de chaque source « Direct », 30 fois par seconde, rampe de 10 ms par paquet). Code commun : `protocol/mapa_stream.[ch]` (app et firmware).
 
-En-tête `mapa_stream_header_t` de 24 octets en little-endian, puis la charge utile PCM16, IMA-ADPCM ou Opus.
+Paquet = `mapa_stream_header_t` (24 octets, little-endian) + charge utile :
+
+| champ | valeur |
+|---|---|
+| `magic` | `0x4D415041` (« MAPA ») |
+| `seq` | +1 par paquet et par oiseau (compte des pertes, tolère le désordre) |
+| `t_master_first` | date maître (µs) du premier échantillon = captation + latence (150 ms par défaut) |
+| `format` | `1` IMA-ADPCM (envoyé par l'app), `0` PCM16 (accepté) ; `2` Opus non pris en charge |
+| `channels`, `sample_rate` | `1`, `48000` (autres valeurs refusées) |
+| `n_samples` | pair, 480 (10 ms) ; au plus 1 920 |
+
+Charge IMA-ADPCM : `i16 prédicteur, u8 index (0–88), u8 0`, puis `n_samples/2` octets (quartet bas = échantillon pair). L'état du codec est dans chaque paquet : **un paquet se décode seul**, une perte ne se propage pas. 268 octets par paquet, ~27 ko/s par oiseau.
+
+Indice d'échantillon = `floor(t_maître_us × 6 / 125)` (48 kHz). L'app date le paquet de l'indice `i` à `ceil(i × 125 / 6)` µs et garde des indices **contigus** : sa carte son est rééchantillonnée vers 48 kHz avec un rapport corrigé en continu (±2 000 ppm) pour suivre l'horloge maître ; un décrochage > 50 ms est rattrapé d'un coup (silence inséré ou trames écartées).
+
+Oiseau (`firmware/node/main/stream_rx.[ch]`, testé sur le Mac) :
+- n'accepte que les paquets venant de l'adresse IP du maître ;
+- écrit chaque échantillon à son indice dans un anneau de 16 384 échantillons (341 ms) ; un octet de « tour » par case dit si elle est valide ;
+- lit à l'indice de son instant de sortie (horloge synchronisée) avec un curseur fractionnaire corrigé de ±1 000 ppm ; écart > 20 ms = recalage ;
+- masque un trou (paquet perdu ou en retard) par un fondu de 1 ms vers le silence, puis de 1 ms au retour ; paquet arrivé après sa date = écarté (`late`) ;
+- sans données depuis 200 ms : flux inactif ;
+- mélange le flux (mono, sur les deux canaux) **avant les effets**, avec les voix ; le gain et les effets de l'oiseau s'appliquent.
+
+`GET /info` ajoute `"stream":{"active","packets","lost","late","resyncs","concealed"}`.
 
 ## Console USB (firmware 0.2.1+)
 

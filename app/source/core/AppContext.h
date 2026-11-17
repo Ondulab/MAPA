@@ -20,6 +20,8 @@ class Montage;
 class SpatialScene;
 
 /** Ce que partagent les vues : modèles + sélection courante (thread message). */
+class StreamSender;
+
 struct AppContext
 {
     AppContext (NodeManager& n, MidiLearn& m, RoomSettings& r, FileSyncService& f, CueList& c, DocSync& d, PreviewEngine& p)
@@ -43,6 +45,8 @@ struct AppContext
     /** Montage et sources spatiales de la session (fournis par MainComponent). */
     Montage* montage = nullptr;
     SpatialScene* spatial = nullptr;
+    /** Diffusion en direct des sources « Direct » (voie C). */
+    StreamSender* stream = nullptr;
     /** Affectation guidée en cours : consigne de l'étape (« 3/10 · tournez le contrôle pour… »), vide sinon. */
     juce::String guidedLearnText;
     /** « Effets… » d'un oiseau : le sélectionne, affiche le mixer et déplie le panneau Effets. */

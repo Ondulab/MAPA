@@ -60,6 +60,8 @@ public:
     uint32_t nextId = 1;
 
     SpatialSource* find (uint32_t id);
+    /** Sources « Direct » dans l'ordre des voies de diffusion (au plus 8, les suivantes sont ignorées). */
+    std::vector<const SpatialSource*> liveSources() const;
     SpatialSource& add (const juce::String& name, int mode);
     void remove (uint32_t id);
     void changed() { sendChangeMessage(); }

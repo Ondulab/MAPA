@@ -65,22 +65,26 @@ static void json_escape(char *dst, size_t cap, const char *src)
 
 static esp_err_t info_get(httpd_req_t *req)
 {
-    char name[64], ssid[72], buf[640];
+    char name[64], ssid[72], buf[800];
     json_escape(name, sizeof name, g_cfg.name);
     json_escape(ssid, sizeof ssid, g_cfg.ssid);
     uint32_t corr, sdu, i2su;
     int32_t err;
     audio_get_stats(&corr, &sdu, &i2su, &err);
+    audio_stream_stats_t ss;
+    audio_stream_stats(&ss);
     snprintf(buf, sizeof buf,
              "{\"mac\":\"%s\",\"name\":\"%s\",\"ssid\":\"%s\",\"cfg_source\":\"%s\",\"fw\":\"%s\",\"state\":%d,\"offset_us\":%lld,\"rtt_us\":%d,\"drift_ppm\":%.2f,"
              "\"sd_free_mb\":%d,\"sync_corrections\":%u,\"sync_error_frames\":%d,\"sd_underruns\":%u,"
-             "\"i2s_underruns\":%u,\"rate_ppm\":%.1f,\"heap\":%u,\"psram_free\":%u}",
+             "\"i2s_underruns\":%u,\"rate_ppm\":%.1f,\"heap\":%u,\"psram_free\":%u,"
+             "\"stream\":{\"active\":%s,\"packets\":%u,\"lost\":%u,\"late\":%u,\"resyncs\":%u,\"concealed\":%u}}",
              g_cfg.mac, name, ssid, node_config_wifi_source(), esp_app_get_description()->version, (int)audio_state(),
              (long long)clock_sync_global_offset_us(), (int)clock_sync_global_rtt_us(),
              (double)clock_sync_global_drift_ppm(), sdcard_free_mb(),
              (unsigned)corr, (int)err, (unsigned)sdu, (unsigned)i2su, (double)audio_get_rate_ppm(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), ss.active ? "true" : "false",
+             (unsigned)ss.packets, (unsigned)ss.lost, (unsigned)ss.late, (unsigned)ss.resyncs, (unsigned)ss.concealed);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, buf);
 }

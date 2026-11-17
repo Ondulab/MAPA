@@ -42,6 +42,14 @@ void audio_score_release(pb_score_t *score);
 bool audio_players_submit(const pb_player_def_t defs[PB_PLAYERS], const pb_sequence_t *seqs);
 int audio_voices(void);
 
+/* Flux diffusé (voie C, UDP MAPA_PORT_STREAM) : paquet décodé -> tampon de gigue. */
+typedef struct {
+    bool active;
+    uint32_t packets, lost, late, resyncs, concealed;
+} audio_stream_stats_t;
+void audio_stream_write(uint32_t seq, int64_t t_master_first, const int16_t *pcm, int n);
+void audio_stream_stats(audio_stream_stats_t *out);
+
 mapa_state_t audio_state(void);
 /* Niveau depuis le dernier appel (puis remise à zéro). */
 void audio_get_meter(float *rms, float *peak);

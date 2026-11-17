@@ -15,6 +15,7 @@ idf_component_register(
         "score_json.c"
         "score_store.c"
         "sdcard.c"
+        "stream_rx.c"
         "ui.c"
         "voice.c"
         "wav.c"

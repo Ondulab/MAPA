@@ -8,7 +8,7 @@
 - Plusieurs **voix** par oiseau, lues depuis la SD, mélangées avant la chaîne d'effets 0.2.5.
 - Des **lecteurs** (pads) jouables en direct, un **montage** compilé en **partition** par oiseau.
 - Un **transport à état** confirmé par chaque oiseau.
-- Hors périmètre de ce document : séquences (lot 4), matrice de gains et streaming (lot 5).
+- Hors périmètre de ce document : séquences (lot 4), matrice de gains et streaming (lot 5), décrits dans `protocol/PROTOCOL.md`.
 
 ## 2. Constantes
 

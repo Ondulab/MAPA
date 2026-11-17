@@ -23,8 +23,8 @@ juce_generate_juce_header(MapaInteractionProbe)
 target_sources(MapaInteractionProbe PRIVATE interactions.cpp
     ../source/midi/MidiLearn.cpp ../source/nodes/NodeManager.cpp ../source/nodes/DocSync.cpp ../source/project/ProjectStore.cpp
     ../source/cues/CueList.cpp ../source/files/FileSyncService.cpp ../source/files/AudioConvert.cpp ../source/files/FileSyncJob.cpp
-    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../source/audio/PitchRender.cpp ../source/spatial/Spatial.cpp ../source/spatial/SpatialRender.cpp ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c ../../firmware/node/main/score_json.c ${MAPA_CJSON_DIR}/cJSON.c
-    ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c)
+    ../source/files/HttpClient.cpp ../source/audio/PreviewEngine.cpp ../source/montage/Montage.cpp ../source/audio/PitchRender.cpp ../source/spatial/Spatial.cpp ../source/spatial/SpatialRender.cpp ../source/stream/StreamSender.cpp ../../firmware/node/main/stream_rx.c ../../firmware/node/main/voice.c ../../firmware/node/main/playback.c ../../firmware/node/main/score_json.c ${MAPA_CJSON_DIR}/cJSON.c
+    ../../protocol/mapa_fx.c ../../protocol/mapa_osc.c ../../protocol/mapa_stream.c)
 target_include_directories(MapaInteractionProbe PRIVATE ../source ../../protocol ../../firmware/node/main ${MAPA_CJSON_DIR})
 target_compile_definitions(MapaInteractionProbe PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(MapaInteractionProbe PRIVATE juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_cryptography)

@@ -24,7 +24,7 @@ extern "C" {
 /* ---- Ports ------------------------------------------------------------- */
 #define MAPA_PORT_NODE_CTRL   9000  /* OSC/UDP, node listens               */
 #define MAPA_PORT_MASTER_CTRL 9001  /* OSC/UDP, master listens (broadcast) */
-#define MAPA_PORT_STREAM      9100  /* binary UDP audio (mode 3)           */
+#define MAPA_PORT_STREAM      9100  /* binary UDP audio (live stream)      */
 #define MAPA_PORT_HTTP        80    /* node HTTP server (files, OTA)       */
 
 /* ---- OSC addresses: node -> master ------------------------------------- */
@@ -138,7 +138,7 @@ typedef enum {
 #define MAPA_NODE_TIMEOUT_MS      3500 /* master marks node offline        */
 #define MAPA_DEFAULT_START_DELAY_MS 300
 
-/* ---- Audio stream packet (mode 3, UDP 9100), little-endian ------------- */
+/* ---- Audio stream packet (UDP 9100, live input), little-endian; codec in mapa_stream.h */
 #define MAPA_STREAM_MAGIC 0x4D415041u /* "MAPA" */
 
 typedef enum {

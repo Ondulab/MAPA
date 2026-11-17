@@ -18,6 +18,7 @@
 #include "lwip/sockets.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
+#include "mapa_stream.h"
 #include "node_config.h"
 #include "sdcard.h"
 #include "ui.h"
@@ -408,10 +409,37 @@ void net_send_key(int key, bool pressed)
     send_master(p, mapa_osc_build(p, sizeof p, MAPA_OSC_KEY, "ii", key, pressed ? 1 : 0));
 }
 
+/* Flux diffusé (voie C) : UDP MAPA_PORT_STREAM, paquets du maître seulement. */
+static void stream_task(void *arg)
+{
+    (void)arg;
+    const int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(MAPA_PORT_STREAM)};
+    if (sock < 0 || bind(sock, (struct sockaddr *)&local, sizeof local) < 0) {
+        ESP_LOGE(TAG, "bind UDP %d impossible : flux diffusé indisponible", MAPA_PORT_STREAM);
+        vTaskDelete(NULL);
+        return;
+    }
+    static uint8_t buf[MAPA_STREAM_MAX_PACKET + 64];
+    static int16_t pcm[MAPA_STREAM_FRAMES * 4];
+    for (;;) {
+        struct sockaddr_in src;
+        socklen_t sl = sizeof src;
+        const int len = recvfrom(sock, buf, sizeof buf, 0, (struct sockaddr *)&src, &sl);
+        if (len <= 0 || !s_has_master || src.sin_addr.s_addr != s_master.sin_addr.s_addr)
+            continue;
+        mapa_stream_header_t h;
+        const int n = mapa_stream_parse(buf, (size_t)len, &h, pcm, MAPA_STREAM_FRAMES * 4);
+        if (n > 0)
+            audio_stream_write(h.seq, h.t_master_first, pcm, n);
+    }
+}
+
 esp_err_t net_start(void)
 {
     wifi_start();
     xTaskCreatePinnedToCore(net_task, "net", 6144, NULL, 12, NULL, 0);
+    xTaskCreatePinnedToCore(stream_task, "stream_rx", 4096, NULL, 13, NULL, 0);
     return ESP_OK;
 }
 

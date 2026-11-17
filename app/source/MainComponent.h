@@ -16,6 +16,7 @@
 #include "ui/PlanView.h"
 #include "montage/Montage.h"
 #include "spatial/Spatial.h"
+#include "stream/StreamSender.h"
 #include "ui/MasterStrip.h"
 #include "midi/MidiScope.h"
 
@@ -63,6 +64,7 @@ private:
     SpatialScene spatial;     // sources spatiales (plan 0.3, lot 5)
     DocSync docs { nodes };
     PreviewEngine preview { files };
+    StreamSender stream;      // diffusion en direct (voie C)
     AppContext ctx { nodes, midi, room, files, cues, docs, preview };
 
     HeaderBar header { ctx };
@@ -79,6 +81,7 @@ private:
     void followPreview();
     // matrice de gains (voie B) : 30 envois par seconde au plus, seulement ce qui change
     void followMatrix();
+    void followStream();
     struct MatrixTimer : juce::Timer { std::function<void()> tick; void timerCallback() override { tick(); } } matrixTimer;
     std::map<juce::String, std::array<float, MAPA_MATRIX>> lastMatrix;
     std::map<juce::String, double> lastMatrixMs;

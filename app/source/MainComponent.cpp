@@ -40,7 +40,8 @@ MainComponent::MainComponent()
     spatial.addChangeListener (this);
     ctx.montage = &montage;
     ctx.spatial = &spatial;
-    matrixTimer.tick = [this] { followMatrix(); };
+    ctx.stream = &stream;
+    matrixTimer.tick = [this] { followMatrix(); followStream(); };
     matrixTimer.startTimerHz (30);
     cues.markers = [this] {
         std::vector<std::pair<juce::String, juce::int64>> v;
@@ -582,6 +583,37 @@ void MainComponent::followMatrix()
         nodes.sendMatrix (mac, gains[i]);
         if (ctx.previewMode > 0) preview.setMatrix (mac, gains[i].data());
     }
+}
+
+void MainComponent::followStream()
+{
+    // Voie C : voies d'entrée des sources « Direct » et gains DBAP de chaque oiseau, 30 fois par seconde.
+    if (! stream.isRunning()) return;
+    const auto live = spatial.liveSources();
+    std::array<int, StreamSender::kSources> channels;
+    channels.fill (-1);
+    for (size_t k = 0; k < live.size(); ++k) channels[k] = live[k]->inputChannel;
+    stream.setSourceChannels (channels);
+    const auto birds = nodes.snapshot();
+    std::vector<juce::Point<float>> speakers;
+    for (const auto& n : birds) speakers.push_back ({ n.x, n.y });
+    const auto t = nodes.piecePositionUs();
+    const bool moving = nodes.transport().state != NodeManager::Transport::Stop;
+    std::vector<StreamSender::Route> routes;
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    for (const auto& n : birds)
+        if (n.isOnline (nowMs, nodes.timeoutMs()) && ! n.isVirtual() && n.ip.isNotEmpty()) routes.push_back ({ n.mac, n.ip, {} });
+    for (size_t k = 0; k < live.size(); ++k)
+    {
+        const auto* s = live[k];
+        const auto g = Dbap::gains (s->positionAt (moving ? t - s->startUs : 0), speakers, s->rolloffDb, s->blurM);
+        const float master = juce::Decibels::decibelsToGain (s->gainDb, -80.0f);
+        size_t r = 0;
+        for (size_t i = 0; i < birds.size(); ++i)
+            if (r < routes.size() && routes[r].mac == birds[i].mac) routes[r++].gains[k] = g[i] * master;
+    }
+    stream.setRoutes (routes);
+    if (live.empty()) { stream.stop(); nodes.log ("Direct arrêté : plus aucune source « Direct » sur le plan"_u8); }
 }
 
 void MainComponent::followPreview()

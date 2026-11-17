@@ -43,6 +43,9 @@ juce_add_gui_app(MapaMaster
     # Icône « Ondes » : générée par tools/make_icon.py (variante B), puis
     # rsvg-convert -w 1024 mapa_icon_B.svg -o mapa_icon_1024.png
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/mapa_icon_1024.png"
+    # Diffusion en direct (plan 0.3, lot 5, voie C) : entrée audio du Mac.
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "MAPA Master diffuse en direct une entrée audio du Mac vers les oiseaux."
     # macOS 15+ : permission « Réseau local » (UDP/OSC vers les nœuds, mDNS).
     PLIST_TO_MERGE [[
 <plist><dict>
@@ -90,6 +93,7 @@ target_sources(MapaMaster PRIVATE
     source/audio/PitchRender.cpp
     source/spatial/Spatial.cpp
     source/spatial/SpatialRender.cpp
+    source/stream/StreamSender.cpp
     source/ui/MontageView.cpp
     ${MAPA_ENGINE_DIR}/voice.c
     ${MAPA_ENGINE_DIR}/playback.c
@@ -107,6 +111,7 @@ target_sources(MapaMaster PRIVATE
     ${MAPA_PROTOCOL_DIR}/mapa_osc.c
     ${MAPA_PROTOCOL_DIR}/mapa_config.c
     ${MAPA_PROTOCOL_DIR}/mapa_fx.c
+    ${MAPA_PROTOCOL_DIR}/mapa_stream.c
 )
 
 # ---------------------------------------------------------------------------

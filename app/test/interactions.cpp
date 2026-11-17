@@ -16,6 +16,8 @@
 #include "montage/Montage.h"
 #include "audio/PitchRender.h"
 #include "spatial/SpatialRender.h"
+#include "stream/StreamSender.h"
+#include "stream_rx.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
 #include <iostream>
@@ -403,6 +405,95 @@ static void testSpatial()
     std::cout<<"Spatial: DBAP normalised, trajectory, per-bird render A to B at constant energy"<<std::endl;
 }
 
+// Voie C : le Mac diffuse une entrée en direct ; un « oiseau » (stream_rx du firmware) la rejoue à la date maître.
+static double tonePower(const std::vector<float>& x,size_t from,double hz)
+{
+    // fenêtre de 0,5 s : une dérive de 300 ppm décale 440 Hz de 0,13 Hz, sans effet sur 0,5 s
+    double re=0,im=0;const size_t end=std::min(x.size(),from+24000);for(size_t i=from;i<end;++i){const double ph=2.0*juce::MathConstants<double>::pi*hz*(double)(i-from)/48000.0;re+=x[i]*std::cos(ph);im+=x[i]*std::sin(ph);}
+    const double n=(double)(end-from);return (re*re+im*im)/(n*n);
+}
+struct StreamRun
+{
+    std::vector<float> outA,outB;std::vector<juce::int64> indexA;std::vector<juce::uint32> seqA;
+    juce::int64 firstT=0;StreamSender::Stats st;juce::uint32 resyncs=0,concealed=0;
+};
+static StreamRun runStream(double deviceRate,double devicePpm,int seconds,juce::int64 stallAtUs=-1)
+{
+    StreamRun res;
+    StreamSender tx;
+    double now=1000000.0;
+    tx.clock=[&]{return (juce::int64)now;};
+    std::map<juce::String,std::vector<std::vector<juce::uint8>>> inbox;
+    tx.sendHook=[&](const juce::String& ip,const juce::uint8* d,int n){inbox[ip].emplace_back(d,d+n);};
+    std::array<int,StreamSender::kSources> ch;ch.fill(-1);ch[0]=0;ch[1]=1;
+    tx.setSourceChannels(ch);
+    StreamSender::Route a{"aa","10.0.0.1",{}},b{"bb","10.0.0.2",{}};
+    a.gains[0]=1.0f;b.gains[0]=0.5f;b.gains[1]=0.5f;
+    tx.setRoutes({a,b});
+    tx.beginForTest(deviceRate,150);
+    // deux « oiseaux »
+    static std::vector<juce::int16> ringA(16384),ringB(16384);static std::vector<juce::uint8> lapA(16384),lapB(16384);
+    stream_rx_t rxA,rxB;stream_rx_init(&rxA,ringA.data(),lapA.data(),16384);stream_rx_init(&rxB,ringB.data(),lapB.data(),16384);
+    auto idx=[](double t){return stream_rx_index((juce::int64)t);};
+    juce::int64 birdAt=idx(now);
+    std::vector<float> in0(512),in1(512);const float* in[2]={in0.data(),in1.data()};
+    double phase0=0,phase1=0;
+    const int callbacks=(int)(seconds*deviceRate/512);
+    bool stalled=false;
+    for(int c=0;c<callbacks;++c)
+    {
+        for(int i=0;i<512;++i){in0[i]=0.5f*(float)std::sin(phase0);in1[i]=0.5f*(float)std::sin(phase1);
+            phase0+=2*juce::MathConstants<double>::pi*440.0/deviceRate;phase1+=2*juce::MathConstants<double>::pi*1000.0/deviceRate;}
+        now+=512.0/(deviceRate*(1.0+devicePpm*1e-6))*1e6; // carte son plus rapide que l'horloge maître de devicePpm
+        if(stallAtUs>0&&!stalled&&now>stallAtUs){now+=100000.0;stalled=true;} // carte son bloquée 100 ms
+        tx.processInputForTest(in,2,512);
+        tx.pumpForTest();
+        for(auto& [ip,list]:inbox)for(auto& p:list)
+        {
+            mapa_stream_header_t h;juce::int16 pcm[MAPA_STREAM_FRAMES*4];
+            const int n=mapa_stream_parse(p.data(),p.size(),&h,pcm,MAPA_STREAM_FRAMES*4);
+            require(n==MAPA_STREAM_FRAMES,"stream: packet parses");
+            if(ip=="10.0.0.1"){if(res.firstT==0)res.firstT=h.t_master_first;res.indexA.push_back(stream_rx_index(h.t_master_first));res.seqA.push_back(h.seq);}
+            stream_rx_write(ip=="10.0.0.1"?&rxA:&rxB,h.seq,stream_rx_index(h.t_master_first),pcm,n);
+        }
+        inbox.clear();
+        while(birdAt+240<=idx(now))
+        {
+            float oa[240]={},ob[240]={};
+            stream_rx_mix(&rxA,birdAt,oa,240,1.0f);stream_rx_mix(&rxB,birdAt,ob,240,1.0f);
+            res.outA.insert(res.outA.end(),oa,oa+240);res.outB.insert(res.outB.end(),ob,ob+240);
+            birdAt+=240;
+        }
+    }
+    res.st=tx.stats();res.resyncs=rxA.resyncs;res.concealed=rxA.concealed;
+    return res;
+}
+static void testStream()
+{
+    // ADPCM à 48 kHz, carte son 300 ppm plus rapide que l'horloge maître
+    auto r=runStream(48000.0,300.0,20);
+    require(std::abs(r.firstT-(1000000+150000+(juce::int64)(512.0/48000.0/1.0003*1e6)))<30,"stream: first packet dated capture + 150 ms");
+    for(size_t i=1;i<r.indexA.size();++i)require(r.indexA[i]==r.indexA[i-1]+MAPA_STREAM_FRAMES&&r.seqA[i]==r.seqA[i-1]+1,"stream: indices and sequence contiguous");
+    require(std::abs(r.st.driftPpm+300.0)<40.0,"stream: sound card drift followed (-300 ppm)");
+    require(r.st.jumps==0&&r.st.droppedBlocks==0,"stream: no jump, nothing dropped");
+    const size_t from=48000*15; // à 15 s : dérive suivie depuis longtemps
+    require(r.resyncs==0,"stream: bird never resyncs");
+    const double pa440=tonePower(r.outA,from,440.0),pa1000=tonePower(r.outA,from,1000.0);
+    const double pb440=tonePower(r.outB,from,440.0),pb1000=tonePower(r.outB,from,1000.0);
+    // sinus d'amplitude 0,5 : |X|/N = 0,25 -> puissance 0,0625
+    std::cout<<"  stream levels A440 "<<std::sqrt(pa440)<<" A1000 "<<std::sqrt(pa1000)<<" B440 "<<std::sqrt(pb440)<<" B1000 "<<std::sqrt(pb1000)<<std::endl;
+    require(std::abs(std::sqrt(pa440)-0.25)<0.01&&pa1000<1e-5,"stream: bird A receives source 1 at full gain only");
+    require(std::abs(std::sqrt(pb440)-0.125)<0.01&&std::abs(std::sqrt(pb1000)-0.125)<0.01,"stream: bird B mixes both sources at half gain");
+    // une carte son à 44,1 kHz : même hauteur après rééchantillonnage
+    auto q=runStream(44100.0,0.0,5);
+    require(std::abs(std::sqrt(tonePower(q.outA,48000*3,440.0))-0.25)<0.015,"stream: 44.1 kHz input resampled to 48 kHz, same pitch");
+    // carte son bloquée 100 ms : rattrapage d'un coup, l'oiseau se recale une fois
+    auto j=runStream(48000.0,0.0,4,2000000);
+    require(j.st.jumps==1,"stream: stalled input caught up in one jump");
+    for(size_t i=1;i<j.indexA.size();++i)require(j.indexA[i]==j.indexA[i-1]+MAPA_STREAM_FRAMES,"stream: indices stay contiguous after a jump");
+    std::cout<<"Stream: ADPCM packets dated +150 ms, drift "<<r.st.driftPpm<<" ppm followed, DBAP mix per bird, 44.1 kHz input, stall recovered"<<std::endl;
+}
+
 int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -414,6 +505,7 @@ int main(int argc,char** argv)
     testMontage();
     testPitchRender();
     testSpatial();
+    testStream();
     MidiLearn midi(false);
     const MidiLearn::Target toggle{MidiLearn::Target::FxToggle,"bird",FxParameters::ReverbOn};
     const MidiLearn::Target knob{MidiLearn::Target::FxParameter,"bird",FxParameters::ReverbMix};

@@ -8,6 +8,7 @@
 
 #include "board.h"
 #include "clock_sync.h"
+#include "stream_rx.h"
 #include "codec.h"
 #include "driver/i2s_std.h"
 #include "esp_attr.h"
@@ -354,6 +355,12 @@ static float ident_sample(int64_t t_rel_us, double *phase, uint32_t rate)
 /* Tâche audio                                                              */
 /* ======================================================================== */
 static int32_t s_out[BLOCK * 2];
+static float s_stream_mono[BLOCK];
+/* flux diffusé (voie C) : tampon de gigue de 16 384 échantillons (341 ms) */
+#define STREAM_CAP 16384
+static stream_rx_t s_stream;
+static bool s_stream_ready;
+static volatile bool s_stream_active;
 static float s_tmp[BLOCK * 2]; /* mélange des voix, avant effets et gain */
 
 /* float ±1 -> 24 bits signés cadrés à gauche dans 32 bits (format I2S) */
@@ -407,6 +414,15 @@ static void audio_task(void *arg)
 
         memset(s_tmp, 0, sizeof s_tmp);
         pb_render(s_pb, s_tmp, BLOCK, t0m);
+        if (s_stream_ready) { /* flux : mono, ajouté aux deux canaux avant les effets */
+            memset(s_stream_mono, 0, sizeof s_stream_mono);
+            s_stream_active = stream_rx_mix(&s_stream, stream_rx_index(t0m), s_stream_mono, BLOCK, 1.0f);
+            if (s_stream_active)
+                for (int i = 0; i < BLOCK; ++i) {
+                    s_tmp[2 * i] += s_stream_mono[i];
+                    s_tmp[2 * i + 1] += s_stream_mono[i];
+                }
+        }
         pb_status_t st;
         pb_status(s_pb, &st);
         if (st.load_errors != seen_load_errors) {
@@ -415,7 +431,7 @@ static void audio_task(void *arg)
         }
         if (st.transport == PB_STOP && prev_transport != PB_STOP)
             tail_cut = true; /* les queues s'éteignent une fois les voix arrêtées */
-        if (st.transport != PB_STOP) {
+        if (st.transport != PB_STOP || s_stream_active) {
             tail_cut = false;
             tail = 1.0f;
         }
@@ -513,6 +529,16 @@ esp_err_t audio_engine_start(mapa_codec_t codec)
         for (int i = 0; i < PB_VOICES; ++i)
             rings[i] = heap_caps_malloc((size_t)ring_frames * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         ESP_LOGW(TAG, "pas de PSRAM : anneaux réduits à %u trames par voix", (unsigned)ring_frames);
+    }
+    {
+        int16_t *sring = alloc_prefer_psram(STREAM_CAP * sizeof(int16_t));
+        uint8_t *slap = alloc_prefer_psram(STREAM_CAP);
+        if (sring && slap) {
+            stream_rx_init(&s_stream, sring, slap, STREAM_CAP);
+            s_stream_ready = true;
+        } else {
+            ESP_LOGW(TAG, "mémoire insuffisante : flux diffusé désactivé");
+        }
     }
     s_pb = alloc_prefer_psram(sizeof *s_pb);
     pb_score_t *scores = alloc_prefer_psram(2 * sizeof(pb_score_t));
@@ -729,3 +755,25 @@ void audio_get_fx(mapa_fx_config_t *config, int32_t *revision, float *limiter_ga
 }
 
 int audio_fx_capabilities(void) { return 1 | (s_delay_buffer ? 2 : 0) | (s_reverb_buffer ? 4 : 0); }
+
+/* ======================================================================== */
+/* Flux diffusé (voie C)                                                    */
+/* ======================================================================== */
+void audio_stream_write(uint32_t seq, int64_t t_master_first, const int16_t *pcm, int n)
+{
+    if (s_stream_ready)
+        stream_rx_write(&s_stream, seq, stream_rx_index(t_master_first), pcm, n);
+}
+
+void audio_stream_stats(audio_stream_stats_t *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!s_stream_ready)
+        return;
+    out->active = s_stream_active;
+    out->packets = s_stream.packets;
+    out->lost = s_stream.lost;
+    out->late = s_stream.late;
+    out->resyncs = s_stream.resyncs;
+    out->concealed = s_stream.concealed;
+}

@@ -1,4 +1,6 @@
 #include "ui/PlanView.h"
+
+#include "stream/StreamSender.h"
 #include "spatial/SpatialActions.h"
 #include "core/Text.h"
 
@@ -192,7 +194,9 @@ void PlanView::paint (juce::Graphics& g)
         g.drawText ("S" + juce::String ((int) src.id), box, juce::Justification::centred);
         g.setColour (col);
         g.setFont (juce::FontOptions (kFontSmall, juce::Font::bold));
-        g.drawText (src.name, juce::Rectangle<float> (160, 14).withCentre (p.translated (0, -22)), juce::Justification::centred);
+        g.drawText (src.mode == SpatialSource::Live && ctx.stream != nullptr && ctx.stream->isRunning() ? "● "_u8 + src.name + " · direct"
+                                                                                                        : src.name,
+                    juce::Rectangle<float> (200, 14).withCentre (p.translated (0, -22)), juce::Justification::centred);
     }
     if (drawingSource != 0)
     {
@@ -243,6 +247,8 @@ void PlanView::showSourceMenu (uint32_t id)
     m.addSeparator();
     m.addItem (4, "Rendre dans le montage (un fichier par oiseau)"_u8, src->mode == SpatialSource::Render);
     m.addItem (5, "Placer dans le montage (matrice, en direct)"_u8, src->mode == SpatialSource::Matrix);
+    if (src->mode == SpatialSource::Live && ctx.stream != nullptr)
+        m.addItem (7, ctx.stream->isRunning() ? "Arrêter le direct"_u8 : "Démarrer le direct (latence 150 ms)"_u8);
     m.addSeparator();
     m.addItem (6, "Supprimer la source"_u8);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [this, id] (int r) {
@@ -254,8 +260,39 @@ void PlanView::showSourceMenu (uint32_t id)
         if (r == 4) SpatialActions::renderToMontage (ctx, *s);
         if (r == 5) SpatialActions::placeMatrix (ctx, *s);
         if (r == 6) ctx.spatial->remove (id);
+        if (r == 7) toggleLive();
         repaint();
     });
+}
+
+void PlanView::toggleLive()
+{
+    if (ctx.stream == nullptr || ctx.spatial == nullptr) return;
+    if (ctx.stream->isRunning())
+    {
+        ctx.stream->stop();
+        ctx.nodes.log ("Direct arrêté"_u8);
+        repaint();
+        return;
+    }
+    const auto live = ctx.spatial->liveSources();
+    std::array<int, StreamSender::kSources> channels;
+    channels.fill (-1);
+    for (size_t k = 0; k < live.size(); ++k) channels[k] = live[k]->inputChannel;
+    ctx.stream->setSourceChannels (channels);
+    const auto err = ctx.stream->start (150);
+    if (err.isNotEmpty())
+    {
+        MapaDialog::info (this, "Direct impossible"_u8, "L'entrée audio du Mac ne s'ouvre pas : "_u8 + err);
+        return;
+    }
+    juce::String missing;
+    for (const auto* s : live)
+        if (s->inputChannel >= ctx.stream->inputChannels()) missing << " S" << (int) s->id;
+    ctx.nodes.log ("Direct : « "_u8 + ctx.stream->inputName() + " », "_u8 + juce::String (ctx.stream->inputChannels())
+                   + " canaux, "_u8 + juce::String ((int) live.size()) + " source(s), latence 150 ms"_u8
+                   + (missing.isNotEmpty() ? " ; canal absent pour"_u8 + missing : juce::String()));
+    repaint();
 }
 
 void PlanView::editSource (uint32_t id)

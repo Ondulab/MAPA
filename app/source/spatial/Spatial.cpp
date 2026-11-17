@@ -97,6 +97,14 @@ SpatialSource* SpatialScene::find (uint32_t id)
     return nullptr;
 }
 
+std::vector<const SpatialSource*> SpatialScene::liveSources() const
+{
+    std::vector<const SpatialSource*> out;
+    for (const auto& s : sources)
+        if (s.mode == SpatialSource::Live && out.size() < 8) out.push_back (&s);
+    return out;
+}
+
 SpatialSource& SpatialScene::add (const juce::String& name, int mode)
 {
     SpatialSource s;
