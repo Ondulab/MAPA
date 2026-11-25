@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include "core/AppContext.h"
 #include "ui/MidiControls.h"
+#include "ui/TransportIcons.h"
 
 /**
  * En-tête (kHeaderH) : identité (logo, version), transport (⏮ ▶ ❚❚ ■, position de la pièce, état), outils (Session, MIDI, Aide,
@@ -29,7 +30,10 @@ public:
 private:
     void timerCallback() override;
     AppContext& ctx;
-    MidiButton rewindButton { "⏮"_u8 }, playButton { "▶"_u8 }, pauseButton { "❚❚"_u8 }, stopButton { "■"_u8 };
+    TransportButton rewindButton { TransportIcons::Icon::Rewind, "Retour au début"_u8 },
+                    playButton { TransportIcons::Icon::Play, "Lecture"_u8 },
+                    pauseButton { TransportIcons::Icon::Pause, "Pause"_u8 },
+                    stopButton { TransportIcons::Icon::Stop, "Arrêt"_u8 };
     juce::String transportText; // « départ… », « en pause », « attente GO · point 2 »
     juce::Colour transportColour;
     juce::TextButton readyButton;

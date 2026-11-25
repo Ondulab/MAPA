@@ -3,6 +3,7 @@
 #include "core/Text.h"
 #include "ui/EmptyState.h"
 #include "ui/MapaTheme.h"
+#include "ui/TransportIcons.h"
 #include "ui/MapaDialog.h"
 #include "audio/PitchRender.h"
 #include "files/AudioConvert.h"
@@ -30,7 +31,6 @@ juce::Colour stateColour (int s)
     return s == 2 ? kHandle : s == 3 ? kAmber : s == 1 ? kCyan : kSurface;
 }
 
-juce::String stateGlyph (int s) { return s == 2 ? juce::String ("▶"_u8) : s == 3 ? juce::String ("❚❚"_u8) : s == 1 ? "…" : juce::String ("■"_u8); }
 
 const FileSyncService::LibraryItem* findItem (const std::vector<FileSyncService::LibraryItem>& lib, const juce::String& name)
 {
@@ -140,8 +140,14 @@ public:
         g.setColour (p.isSequence() && st == 2 ? kViolet : stateColour (st));
         g.fillRoundedRectangle (play.toFloat(), 3.0f);
         g.setColour (st == 0 ? kTextMuted : juce::Colours::black);
-        g.setFont (juce::FontOptions (kFontSmall, juce::Font::bold));
-        g.drawText (stateGlyph (st), play, juce::Justification::centred);
+        if (st == 1) // chargement
+        {
+            g.setFont (juce::FontOptions (kFontSmall, juce::Font::bold));
+            g.drawText ("…"_u8, play, juce::Justification::centred);
+        }
+        else
+            TransportIcons::draw (g, play.toFloat(), st == 2 ? TransportIcons::Icon::Play : st == 3 ? TransportIcons::Icon::Pause : TransportIcons::Icon::Stop,
+                                  st == 0 ? kTextMuted : juce::Colours::black, TransportIcons::sizeFor (play.getHeight()));
         top.removeFromLeft (6);
         g.setColour (kText);
         g.setFont (juce::FontOptions (kFontSmall));
@@ -772,11 +778,9 @@ public:
                 }
         };
         addChildComponent (headphones);
-        const char* glyphs[] = { "▶", "❚❚", "⏮", "■" };
         const char* tips[] = { "Lancer (comme un appui sur le pad)", "Pause / reprise", "Retour au début", "Arrêter" };
         for (int k = 0; k < 4; ++k)
         {
-            transport[k].setButtonText (juce::String::fromUTF8 (glyphs[k]));
             transport[k].setTooltip (juce::String::fromUTF8 (tips[k]));
             transport[k].onClick = [this, k] { transportClick (k); };
             addChildComponent (transport[k]);
@@ -1212,7 +1216,8 @@ private:
     bool seqMode = false;
     bool previewPaused = false;
     juce::Slider gain, speed, fadeIn, fadeOut, xfade;
-    juce::TextButton transport[4];
+    TransportButton transport[4] { { TransportIcons::Icon::Play, "Lancer"_u8 }, { TransportIcons::Icon::Pause, "Pause"_u8 },
+                                   { TransportIcons::Icon::Rewind, "Retour au début"_u8 }, { TransportIcons::Icon::Stop, "Arrêter"_u8 } };
     juce::Rectangle<int> titleArea, waveArea, hintArea, pitchArea;
 };
 
