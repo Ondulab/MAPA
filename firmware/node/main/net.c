@@ -392,12 +392,15 @@ static void net_task(void *arg)
             uint32_t corr, sdu, i2su;
             int32_t err;
             audio_get_stats(&corr, &sdu, &i2su, &err);
+            uint32_t render_mean;
+            const uint32_t render_max = audio_take_render_window_max(&render_mean);
             ESP_LOGI(TAG, "maître %s, offset %lld us, dérive %+.1f ppm, rtt %d us | sync : %u corr., écart %d trames | "
-                          "sous-alim. SD %u, I2S %u, vitesse %+.1f ppm | heap %u, PSRAM libre %u",
+                          "sous-alim. SD %u, I2S %u, vitesse %+.1f ppm | rendu moy. %u us, max %u us, pile libre %u o | heap %u, PSRAM libre %u",
                      net_master_online() ? "OK" : "absent", (long long)clock_sync_global_offset_us(),
                      (double)clock_sync_global_drift_ppm(),
                      (int)clock_sync_global_rtt_us(), (unsigned)corr, (int)err, (unsigned)sdu, (unsigned)i2su,
-                     (double)audio_get_rate_ppm(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (double)audio_get_rate_ppm(), (unsigned)render_mean, (unsigned)render_max, (unsigned)audio_stack_free_min(),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         }
     }

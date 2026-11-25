@@ -41,7 +41,13 @@ static portMUX_TYPE s_fx_mux = portMUX_INITIALIZER_UNLOCKED;
 static mapa_fx_config_t s_fx_config;
 static int32_t s_fx_revision, s_fx_applied;
 static float s_fx_gain = 1;
-static uint32_t s_render_max_us;
+static uint32_t s_render_max_us;     /* depuis le démarrage, hors mise en route */
+static uint32_t s_render_win_max_us; /* depuis la dernière lecture (audio_take_render_window_max) */
+static uint64_t s_render_win_sum_us;
+static uint32_t s_render_win_n;
+static uint32_t s_render_blocks;
+static TaskHandle_t s_audio_task;
+#define RENDER_WARMUP_BLOCKS 200     /* 1 s : initialisation des effets, premiers accès PSRAM */
 static float *s_delay_buffer;
 static float *s_reverb_buffer;
 #define DELAY_FRAMES 48002
@@ -328,26 +334,34 @@ static volatile int64_t s_load_error_us; /* dernier échec d'ouverture (état ER
 /* Signal d'identification : arpège montant la-do#-mi (880 / 1109 / 1319 Hz),
  * 3 notes de 110 ms puis silence, cycle de 900 ms. Rien dans une pièce ne doit
  * pouvoir s'y confondre (l'ancien bip intermittent ressemblait à un clic). */
-static float ident_sample(int64_t t_rel_us, double *phase, uint32_t rate)
+#define IDENT_CYCLE_US 900000.0f
+#define TWO_PI_F 6.28318530718f
+
+/* c_us : position dans le cycle de 900 ms. Tout en float : l'ESP32 n'a pas d'unité
+ * double, et l'ancienne version (modulo et division 64 bits, sin double par
+ * échantillon) faisait déborder le bloc de 5 ms, d'où un son haché pendant
+ * l'identification (≈ 35 sous-alimentations I2S pour 3 s, mesuré le 25/11/2026). */
+static float ident_sample(float c_us, float *phase, float rate)
 {
     static const struct {
-        int32_t start, end;
+        float start, end;
         float freq;
-    } notes[3] = {{0, 110000, 880.0f}, {130000, 240000, 1108.73f}, {260000, 370000, 1318.51f}};
-    const int32_t c = (int32_t)(t_rel_us % 900000);
+    } notes[3] = {{0.0f, 110000.0f, 880.0f}, {130000.0f, 240000.0f, 1108.73f}, {260000.0f, 370000.0f, 1318.51f}};
     for (int k = 0; k < 3; ++k) {
-        if (c >= notes[k].start && c < notes[k].end) {
+        if (c_us >= notes[k].start && c_us < notes[k].end) {
             float env = 1.0f;
-            const float a = (float)(c - notes[k].start) / 8000.0f, r = (float)(notes[k].end - c) / 8000.0f;
+            const float a = (c_us - notes[k].start) / 8000.0f, r = (notes[k].end - c_us) / 8000.0f;
             if (a < env)
                 env = a;
             if (r < env)
                 env = r;
-            *phase += 2.0 * M_PI * notes[k].freq / (double)rate;
-            return env * BEEP_AMPLITUDE * (float)sin(*phase);
+            *phase += TWO_PI_F * notes[k].freq / rate;
+            if (*phase >= TWO_PI_F)
+                *phase -= TWO_PI_F;
+            return env * BEEP_AMPLITUDE * sinf(*phase);
         }
     }
-    *phase = 0.0;
+    *phase = 0.0f;
     return 0.0f;
 }
 
@@ -380,7 +394,7 @@ static void audio_task(void *arg)
     (void)arg;
     float gain = 0.0f, gain_inc = 0.0f, gain_target = 0.0f;
     uint32_t gain_steps = 0;
-    double beep_phase = 0.0;
+    float beep_phase = 0.0f;
     float tail = 1.0f;     /* extinction des queues d'effets après STOP */
     bool tail_cut = false;
     int prev_transport = PB_STOP;
@@ -441,6 +455,9 @@ static void audio_task(void *arg)
         float peak = 0.0f, sumsq = 0.0f;
         const int64_t block_now = esp_timer_get_time();
         const bool beep_on = block_now < beep_until;
+        /* une seule opération 64 bits par bloc ; ensuite, avance en float */
+        const float us_per_frame = 1000000.0f / (float)s_rate;
+        float beep_c = beep_on ? (float)((block_now - ident_start) % 900000) : 0.0f;
         for (int i = 0; i < BLOCK; ++i) {
             if (gain_steps) {
                 gain += gain_inc;
@@ -458,8 +475,10 @@ static void audio_task(void *arg)
             l *= g;
             r *= g;
             if (beep_on) {
-                const int64_t t_rel = block_now - ident_start + ((int64_t)i * 1000000) / (int64_t)s_rate;
-                const float b = ident_sample(t_rel, &beep_phase, s_rate);
+                const float b = ident_sample(beep_c, &beep_phase, (float)s_rate);
+                beep_c += us_per_frame;
+                if (beep_c >= IDENT_CYCLE_US)
+                    beep_c -= IDENT_CYCLE_US;
                 l += b;
                 r += b;
             }
@@ -471,8 +490,6 @@ static void audio_task(void *arg)
             s_out[2 * i] = to_i32(l);
             s_out[2 * i + 1] = to_i32(r);
         }
-        if (beep_phase > 2.0 * M_PI)
-            beep_phase = fmod(beep_phase, 2.0 * M_PI);
         if (cutting && tail <= 0.0f) {
             mapa_audio_fx_clear(&s_fx);
             tail = 1.0f;
@@ -490,8 +507,16 @@ static void audio_task(void *arg)
         s_fx_applied = fx_revision;
         s_fx_gain = s_fx.limiter_gain;
         const uint32_t render_us = (uint32_t)(esp_timer_get_time() - render_started);
-        if (render_us > s_render_max_us)
-            s_render_max_us = render_us;
+        if (s_render_blocks < RENDER_WARMUP_BLOCKS) {
+            s_render_blocks++;
+        } else {
+            if (render_us > s_render_max_us)
+                s_render_max_us = render_us;
+            if (render_us > s_render_win_max_us)
+                s_render_win_max_us = render_us;
+            s_render_win_sum_us += render_us;
+            s_render_win_n++;
+        }
         portEXIT_CRITICAL(&s_fx_mux);
         size_t wrote = 0;
         i2s_channel_write(s_tx, s_out, sizeof s_out, &wrote, portMAX_DELAY);
@@ -574,7 +599,7 @@ esp_err_t audio_engine_start(mapa_codec_t codec)
     }
 
     ESP_ERROR_CHECK(i2s_setup(codec));
-    xTaskCreatePinnedToCore(audio_task, "audio_out", 6144, NULL, configMAX_PRIORITIES - 2, NULL, 1);
+    xTaskCreatePinnedToCore(audio_task, "audio_out", 8192, NULL, configMAX_PRIORITIES - 2, &s_audio_task, 1);
     xTaskCreatePinnedToCore(reader_task, "sd_reader", 6144, NULL, 10, NULL, 0);
 
     /* Le codec est configuré une fois MCLK/BCLK/LRCK en marche (la tâche audio
@@ -744,6 +769,23 @@ bool audio_set_fx(const mapa_fx_config_t *config, int32_t revision)
         s_fx_dirty = true;
     return true;
 }
+uint32_t audio_stack_free_min(void)
+{
+    return s_audio_task ? (uint32_t)uxTaskGetStackHighWaterMark(s_audio_task) : 0;
+}
+
+uint32_t audio_take_render_window_max(uint32_t *mean_us)
+{
+    portENTER_CRITICAL(&s_fx_mux);
+    const uint32_t v = s_render_win_max_us;
+    *mean_us = s_render_win_n ? (uint32_t)(s_render_win_sum_us / s_render_win_n) : 0;
+    s_render_win_max_us = 0;
+    s_render_win_sum_us = 0;
+    s_render_win_n = 0;
+    portEXIT_CRITICAL(&s_fx_mux);
+    return v;
+}
+
 void audio_get_fx(mapa_fx_config_t *config, int32_t *revision, float *limiter_gain, uint32_t *render_max_us)
 {
     portENTER_CRITICAL(&s_fx_mux);

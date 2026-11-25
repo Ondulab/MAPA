@@ -61,6 +61,11 @@ void audio_get_stats(uint32_t *sync_corrections, uint32_t *sd_underruns, uint32_
 /* Configurations atomiques en RAM, restaurées par le maître depuis la session. */
 bool audio_set_fx(const mapa_fx_config_t *config, int32_t revision);
 void audio_get_fx(mapa_fx_config_t *config, int32_t *revision, float *limiter_gain, uint32_t *render_max_us);
+/* Durée de rendu maximale d'un bloc de 5 ms (us) depuis l'appel précédent, et moyenne
+ * dans *mean_us, puis remise à zéro. */
+uint32_t audio_take_render_window_max(uint32_t *mean_us);
+/* Pile minimale restée libre (octets) de la tâche audio depuis son démarrage. */
+uint32_t audio_stack_free_min(void);
 
 int audio_fx_capabilities(void);
 /* Écrit les effets sur la SD s'ils ont changé (appelé toutes les 2 s par la tâche réseau). */

@@ -264,6 +264,7 @@ typedef struct {
     int clip_done_cap;
     /* file de commandes */
     pb_cmd_t queue[PB_CMD_QUEUE];
+    pb_cmd_t drained[PB_CMD_QUEUE]; /* copie de travail de drain() : hors de la pile de la tâche audio (6 Ko sur l'ESP32) */
     uint32_t q_wr, q_rd;
     /* transport */
     int transport;

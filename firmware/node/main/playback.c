@@ -836,7 +836,7 @@ void pb_status(pb_t *pb, pb_status_t *out)
 
 static void drain(pb_t *pb)
 {
-    pb_cmd_t cmds[PB_CMD_QUEUE];
+    pb_cmd_t *cmds = pb->drained;
     int n = 0;
     pb_score_t *next = NULL;
     bool players;
