@@ -10,7 +10,7 @@ firmware/   node/ : firmware ESP-IDF 5.5 du nœud (lecture SD synchronisée, OSC
 protocol/   constantes + codec OSC en C partagés app/firmware, spécification
 tools/      mapa_cli.py : maître en ligne de commande, simulateur de nœuds, upload
 scripts/    build/run de l'app, flash du firmware, tests, installation
-hardware/   sauvegarde du firmware d'usine
+hardware/   sauvegardes de flash locales, hors dépôt (flash_node.sh backup | restore)
 docs/       documentation HTML
 ```
 

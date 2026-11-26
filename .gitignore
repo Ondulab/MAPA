@@ -20,8 +20,8 @@ venv/
 .idea/
 *.swp
 
-# Sauvegardes de flash complètes (lourdes) — la sauvegarde d'usine reste suivie
-hardware/backup/*_full_4MB.bin
+# Sauvegardes de flash (scripts/flash_node.sh backup|restore), y compris celle d'usine : locales, jamais publiées
+hardware/backup/
 
 # Médias de test (régénérables : tools/make_test_wavs.py)
 media/
