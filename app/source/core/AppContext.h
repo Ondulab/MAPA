@@ -37,8 +37,17 @@ struct AppContext
     juce::String selectedMac;
     /** Mode Spectacle (plan 0.3, E17) : édition des lecteurs et du montage verrouillée ; transport, pads et cues actifs. */
     bool showMode = false;
-    /** Boucle de répétition du montage (plan 0.3, E11) : en lecture, arrivée à endUs = retour à startUs. */
-    struct RehearsalLoop { bool on = false; juce::int64 startUs = 0, endUs = 0; };
+    /** Boucle de répétition du montage (plan 0.3, E11) : plage tracée sur la règle (startUs < endUs, vide si
+     *  égaux) ; si on, en lecture, arrivée à endUs = retour à startUs. Active à partir de kMinLoopUs. */
+    struct RehearsalLoop
+    {
+        bool on = false;
+        juce::int64 startUs = 0, endUs = 0;
+        bool hasRange() const { return endUs > startUs; }
+        /** Plage triée depuis deux dates quelconques (glisser vers la gauche compris). */
+        void setRange (juce::int64 a, juce::int64 b) { startUs = juce::jmin (a, b); endUs = juce::jmax (a, b); }
+    };
+    static constexpr juce::int64 kMinLoopUs = 500000; // plus long que le plus grand délai de départ (300 ms)
     RehearsalLoop loop;
     /** Pré-écoute du montage au casque : 0 coupée, 1 tous les oiseaux, 2 oiseau sélectionné. */
     int previewMode = 0;

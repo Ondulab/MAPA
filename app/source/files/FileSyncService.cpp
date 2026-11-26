@@ -162,20 +162,30 @@ FileSyncService::Transfer FileSyncService::transfer (const juce::String& mac) co
     return it != transfers.end() ? it->second : Transfer {};
 }
 
-FileSyncService::FileStatus FileSyncService::status (const juce::String& mac, const juce::String& assigned) const
+FileSyncService::SdSummary FileSyncService::sdSummary (const juce::String& mac) const
 {
-    if (assigned.isEmpty())
-        return FileStatus::NoAssignment;
+    SdSummary r;
     const juce::ScopedLock sl (lock);
     auto l = listings.find (mac);
     if (l == listings.end() || ! l->second.ok)
-        return FileStatus::Unknown;
-    auto f = l->second.files.find (assigned);
-    if (f == l->second.files.end())
-        return FileStatus::Missing;
-    if (auto* item = findLocked (assigned); item != nullptr && item->file.getSize() != f->second)
-        return FileStatus::Different;
-    return FileStatus::Present;
+        return r;
+    r.known = true;
+    r.freeMb = l->second.freeMb;
+    for (const auto& it : items)
+    {
+        if (! it.valid)
+            continue;
+        ++r.total;
+        auto f = l->second.files.find (it.name);
+        if (f != l->second.files.end() && f->second == it.file.getSize())
+            ++r.present;
+        else
+            r.missingBytes += it.file.getSize();
+    }
+    for (const auto& [name, size] : l->second.files)
+        if (name.endsWithIgnoreCase (".wav") && findLocked (name) == nullptr)
+            ++r.others;
+    return r;
 }
 
 void FileSyncService::run()
@@ -253,6 +263,20 @@ juce::StringArray FileSyncService::requiredFiles (const NodeInfo& n) const
     return names;
 }
 
+juce::StringArray FileSyncService::syncFiles (const NodeInfo& n) const
+{
+    juce::StringArray names;
+    {
+        const juce::ScopedLock sl (lock);
+        for (const auto& it : items)
+            if (it.valid)
+                names.add (it.name);
+    }
+    for (const auto& f : requiredFiles (n))
+        names.addIfNotAlreadyThere (f);
+    return names;
+}
+
 juce::StringArray FileSyncService::missingOn (const NodeInfo& n) const
 {
     juce::StringArray missing;
@@ -289,7 +313,7 @@ bool FileSyncService::syncNode (const juce::String& mac)
             ip = n.ip;
             port = n.httpPort;
             v2 = n.isV2();
-            required = requiredFiles (n);
+            required = syncFiles (n);
         }
     if (ip.isEmpty() || (ip == "127.0.0.1" && ! v2) || required.isEmpty())
         return false;
@@ -328,7 +352,7 @@ int FileSyncService::syncAll()
 {
     int launched = 0;
     for (auto& n : nodes.snapshot())
-        if (! requiredFiles (n).isEmpty())
+        if (! syncFiles (n).isEmpty())
             launched += syncNode (n.mac) ? 1 : 0;
     nodes.log (launched == 0 ? "Fichiers : rien à synchroniser"_u8 : "Fichiers : vérification de "_u8 + juce::String (launched) + (launched > 1 ? " oiseaux" : " oiseau"));
     return launched;
@@ -346,7 +370,7 @@ bool FileSyncService::exportCard (const juce::String& mac, const juce::File& roo
             players = PlayerDoc::toBirdJson (n.players);
             score = scoreJson ? scoreJson (mac) : juce::String();
             const juce::ScopedLock sl (lock);
-            for (const auto& name : requiredFiles (n))
+            for (const auto& name : syncFiles (n))
                 if (auto* it = findLocked (name); it != nullptr && it->valid && it->file.existsAsFile())
                     list.push_back (*it);
         }
@@ -432,7 +456,7 @@ void FileSyncService::upload (juce::String mac, juce::String ip, int port, std::
         t.state = TransferState::Running;
         t.startMs = nowMs();
     }
-    int sent = 0, same = 0;
+    int sent = 0;
     juce::String error;
     juce::int64 base = 0;
     for (size_t k = 0; k < list.size() && error.isEmpty(); ++k)
@@ -457,8 +481,6 @@ void FileSyncService::upload (juce::String mac, juce::String ip, int port, std::
             error = "« "_u8 + item.name + " » : "_u8 + result.error;
         else if (result.uploaded)
             ++sent;
-        else
-            ++same;
     }
     {
         const juce::ScopedLock sl (lock);

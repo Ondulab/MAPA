@@ -11,6 +11,7 @@
 
 #include "audio_engine.h"
 #include "clock_sync.h"
+#include "codec.h"
 #include "file_integrity.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -434,11 +435,47 @@ static esp_err_t store_get(httpd_req_t *req, store_kind_t kind)
 static esp_err_t score_get(httpd_req_t *req) { return store_get(req, STORE_SCORE); }
 static esp_err_t players_get(httpd_req_t *req) { return store_get(req, STORE_PLAYERS); }
 
+/* Diagnostic du codec : GET = tous les registres, POST ?reg=0x00&val=0x16 = écriture non mémorisée. */
+static esp_err_t codec_get(httpd_req_t *req)
+{
+    char buf[400];
+    int n = snprintf(buf, sizeof buf, "{\"codec\":\"es8388\",\"regs\":[");
+    for (int r = 0; r <= CODEC_REG_LAST; ++r) {
+        uint8_t v = 0;
+        if (codec_read_reg((uint8_t)r, &v) != ESP_OK)
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "lecture du codec impossible");
+        n += snprintf(buf + n, sizeof buf - (size_t)n, "%s%u", r ? "," : "", (unsigned)v);
+    }
+    snprintf(buf + n, sizeof buf - (size_t)n, "]}");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, buf);
+}
+
+static esp_err_t codec_post(httpd_req_t *req)
+{
+    char query[64], reg_s[12], val_s[12];
+    if (httpd_req_get_url_query_str(req, query, sizeof query) != ESP_OK
+        || httpd_query_key_value(query, "reg", reg_s, sizeof reg_s) != ESP_OK
+        || httpd_query_key_value(query, "val", val_s, sizeof val_s) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "attendu : ?reg=…&val=…");
+    char *end1 = NULL, *end2 = NULL;
+    const long reg = strtol(reg_s, &end1, 0), val = strtol(val_s, &end2, 0);
+    if (*end1 || *end2 || reg < 0 || reg > CODEC_REG_LAST || val < 0 || val > 0xFF)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "registre 0x00..0x34, valeur 0..255");
+    uint8_t back = 0;
+    if (codec_write_reg((uint8_t)reg, (uint8_t)val) != ESP_OK || codec_read_reg((uint8_t)reg, &back) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "écriture du codec impossible");
+    char msg[64];
+    snprintf(msg, sizeof msg, "{\"reg\":%ld,\"val\":%u}", reg, (unsigned)back);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, msg);
+}
+
 esp_err_t http_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 13;
+    cfg.max_uri_handlers = 15;
     cfg.recv_wait_timeout = 10;
     cfg.stack_size = 6144;
     cfg.core_id = 0;
@@ -460,6 +497,8 @@ esp_err_t http_server_start(void)
         {.uri = MAPA_HTTP_SCORE, .method = HTTP_GET, .handler = score_get},
         {.uri = MAPA_HTTP_PLAYERS, .method = HTTP_PUT, .handler = players_put},
         {.uri = MAPA_HTTP_PLAYERS, .method = HTTP_GET, .handler = players_get},
+        {.uri = "/codec", .method = HTTP_GET, .handler = codec_get},
+        {.uri = "/codec", .method = HTTP_POST, .handler = codec_post},
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; ++i)
         httpd_register_uri_handler(srv, &uris[i]);

@@ -53,7 +53,7 @@ nœud : t4 à la réception
 | `/mapa/gain` | `i:track f:gain i:ramp_ms` | Gain linéaire, rampe côté nœud. Le maître envoie le gain **effectif**, après mute, solo et gain maître. |
 | `/mapa/identify` | `i:duration_ms` | LED rapide et arpège la-do#-mi (880/1109/1319 Hz) répété toutes les 0,9 s, impossible à confondre avec un contenu. |
 | `/mapa/config` | `s:name s:color` | Stockés en NVS, écrits seulement s'ils changent. |
-| `/mapa/audio/out` | `i:pa i:route i:out_vol_db` | Sortie analogique : ampli HP intégré on/off ; sorties actives (0 = casque/ligne + HP, 1 = casque/ligne seul, 2 = HP seuls) ; volume analogique du codec en dB (0 = nominal). Stocké en NVS, poussé par le maître à la connexion. |
+| `/mapa/audio/out` | `i:pa i:route i:out_vol_db` | Sortie analogique : ampli HP intégré on/off ; sorties actives (0 = casque/ligne + HP, 1 = casque/ligne seul, 2 = HP seuls) ; volume analogique du codec en dB (0 = nominal). Stocké en NVS, poussé par le maître à la connexion. `pa` est appliqué tel quel, quelle que soit la route. |
 | `/mapa/fx/set` | Configuration complète (voir ci-dessous) | Effets sur le nœud, RAM ; sauvegarde côté session maître. |
 | `/mapa/fx/hpf`, `/mapa/fx/eq`, `/mapa/matrix` | | Réservés ; utiliser `/mapa/fx/set` pour les effets. |
 
@@ -106,13 +106,18 @@ POST   /ota           corps = firmware .bin, redémarre ensuite
 GET    /wifi          page HTML de réglage du réseau (navigateur)
 POST   /wifi          corps application/x-www-form-urlencoded : ssid=…&password=… (vide = ouvert) ;
                       mapa.cfg mis à jour si présent, sinon NVS ; redémarre ensuite (200, 400 si invalide, 500 si écriture impossible)
+GET    /codec         → {"codec":"es8388","regs":[53 octets, registres 0x00..0x34]} (0.3.1+, diagnostic)
+POST   /codec?reg=R&val=V  écrit un registre de l'ES8388 (R 0x00..0x34, V 0..255, décimal ou 0x…) → {"reg","val"} relu ;
+                      rien n'est mémorisé, un redémarrage rétablit la configuration normale (0.3.1+, diagnostic)
 ```
+
+`python3 tools/mapa_cli.py codec IP` affiche les registres ; `codec IP 0x00=0x16 …` les écrit. Réservé aux mesures de bruit : un mauvais réglage peut couper le son ou provoquer des claquements.
 
 `/info` contient aussi `"ssid"`, le réseau configuré, et `"cfg_source"` (`sd`, `nvs`, `default`, `sd-error`). Depuis 0.2.2, `mapa.cfg` valide est prioritaire à chaque démarrage. Les changements USB/HTTP mettent le fichier à jour s’il existe, avec copie NVS de secours ; sinon NVS seule. Une erreur SD refuse l’enregistrement. Un fichier invalide/illisible déclenche directement l’AP de secours plutôt que de rejoindre un ancien réseau.
 
 ### Synchronisation des fichiers (0.2.3+)
 
-L'app vérifie le contenu SHA-256 au clic sur « Synchroniser », même quand le nom et la taille sont identiques. Les empreintes sont recalculées à chaque demande ; le sondage périodique `/files` reste une simple liste. « Présent · à vérifier » indique uniquement la présence, et la colonne Transfert confirme le résultat de la dernière synchronisation. Un firmware plus ancien demande une mise à jour, sans envoi automatique.
+L'app vérifie le contenu SHA-256 au clic sur « Synchroniser », même quand le nom et la taille sont identiques. Les empreintes sont recalculées à chaque demande ; le sondage périodique `/files` reste une simple liste. La colonne « Bibliothèque sur la SD » (toute la bibliothèque de la session est envoyée à chaque nœud, rien n'est effacé) indique uniquement la présence et la taille, et la colonne Transfert confirme le résultat de la dernière synchronisation. Un firmware plus ancien demande une mise à jour, sans envoi automatique.
 
 `GET /checksum/<nom>` renvoie 404 si absent, 409 si la lecture audio est armée/en cours, 500 en cas d'erreur SD. `PUT` refuse également de démarrer pendant la lecture et s'interrompt si celle-ci commence. Après écriture et fermeture, le nœud relit le fichier temporaire et compare son SHA-256 à l'en-tête attendu ; 422 si différent, avec ancien fichier conservé. L'en-tête reste optionnel pour les anciens clients, mais le nœud renvoie toujours l'empreinte relue. L'app et le CLI exigent cette confirmation avant de signaler le succès.
 

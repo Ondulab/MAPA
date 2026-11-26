@@ -143,7 +143,7 @@ int voice_stream_fill(voice_stream_t *s, voice_ring_t *r, voice_read_fn read, vo
             }
             for (uint32_t k = 0; k < n; ++k) {
                 const float w = ((float)(j + k) + 0.5f) / (float)s->xf; /* poids de la reprise */
-                for (int c = 0; c < 2; ++c) {
+                for (uint32_t c = 0; c < 2; ++c) {
                     const float v = (float)a[2 * k + c] * (1.0f - w) + (float)b[2 * k + c] * w;
                     a[2 * k + c] = (int16_t)(v < 0 ? v - 0.5f : v + 0.5f);
                 }

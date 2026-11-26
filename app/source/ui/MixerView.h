@@ -42,6 +42,7 @@ private:
     std::array<MidiButton, FxSummary::kColumns> fxButtons;
     NodeInfo info;
     bool online = false;
+    bool clipping = false; // crête saturée récente (NodeInfo::clipping)
     FxStatus::State fxState;
     FxStatus::PeakHold reductionPeak;
     float reductionDb = 0, reductionPeakDb = 0;

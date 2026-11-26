@@ -254,7 +254,7 @@ static void schedule(pb_t *pb)
 static int clips_equal_for_playback(const pb_clip_t *a, const pb_clip_t *b)
 {
     return strcmp(a->file, b->file) == 0 && a->at_us == b->at_us && a->in == b->in && a->len == b->len &&
-           a->loop == b->loop && a->speed == b->speed;
+           a->loop == b->loop && a->speed <= b->speed && a->speed >= b->speed; /* égalité exacte */
 }
 
 /* Remplacement de partition : les clips identiques en cours continuent. */
@@ -652,7 +652,8 @@ static void apply_trig(pb_t *pb, const pb_cmd_t *c)
             }
             player_start(pb, p, c->gain, c->t_master);
             break;
-        default: /* GATE, ONESHOT */
+        case PB_MODE_GATE:
+        case PB_MODE_ONESHOT:
             if (vi < 0)
                 player_start(pb, p, c->gain, c->t_master);
             break;

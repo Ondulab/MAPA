@@ -44,6 +44,11 @@ struct NodeInfo
 
     // --- vumètre (/mapa/meter)
     float rms = 0, peak = 0;
+    // saturation : crête > 1 après gain et effets = écrêtage dans le firmware (to_i32)
+    double clipMs = 0;        // dernière crête saturée (0 = jamais)
+    float clipPeak = 0;       // plus forte crête de l'épisode en cours (linéaire, > 1)
+    static constexpr double kClipHoldMs = 3000;
+    bool clipping (double now) const { return clipMs > 0 && now - clipMs < kClipHoldMs; }
 
     // --- réglages maître (persistés)
     juce::String name;        // nom affiché (« Rouge-gorge »)

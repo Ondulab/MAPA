@@ -69,6 +69,10 @@ void MixerStrip::update (const NodeInfo& n, bool isOnline)
     midiDesc = ctx.midi.describe ({ MidiLearn::Target::NodeGain, mac });
     fader.setColour (juce::Slider::thumbColourId, online ? kHandle : kTextMuted);
     const double now = juce::Time::getMillisecondCounterHiRes();
+    clipping = online && n.clipping (now);
+    fader.setTooltip (clipping ? "Saturation (crête "_u8 + formatDb (juce::Decibels::gainToDecibels (n.clipPeak))
+                                     + " dB au-dessus du maximum) : baisser ce gain et monter plutôt le niveau de sortie (clic droit → Sortie audio)"_u8
+                               : "Gain · double-clic : 0 dB · clic droit : MIDI"_u8);
     fxState = FxStatus::of (n, now, ctx.nodes.timeoutMs());
     reductionDb = fxState.kind == FxStatus::Confirmed ? fxState.reductionDb : 0.0f;
     reductionPeakDb = reductionPeak.update (reductionDb, now);
@@ -118,9 +122,17 @@ void MixerStrip::paint (juce::Graphics& g)
         g.fillRect (m.withTop (toY (info.peak)).withHeight (2.0f));
     }
 
-    g.setFont (juce::FontOptions (kFontSmall));
+    // saturation (crête > 0 dBFS après gain et effets, tenue 3 s) : témoin rouge en haut du vumètre et valeur du gain
+    // sur fond rouge, pour désigner le réglage à baisser
+    if (clipping)
+    {
+        g.setColour (kRed);
+        g.fillRect (m.withHeight (6.0f).expanded (1.0f, 0.0f));
+        g.fillRoundedRectangle (dbArea.toFloat(), 3.0f);
+    }
+    g.setFont (juce::FontOptions (kFontSmall, clipping ? juce::Font::bold : juce::Font::plain));
     g.setColour (kText);
-    g.drawText (formatDb ((float) fader.getValue()), dbArea, juce::Justification::centred);
+    g.drawText (clipping ? "SAT " + formatDb ((float) fader.getValue()) : formatDb ((float) fader.getValue()), dbArea, juce::Justification::centred);
 
     // réduction du limiteur : barre ambre → rouge, trait = maximum sur 2 s
     if (online && info.fxProtocol == MAPA_FX_PROTOCOL_VERSION && fxState.limiterActive)

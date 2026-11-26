@@ -34,6 +34,14 @@ struct MontageClip
 
     juce::int64 durationUs() const { return (juce::int64) ((double) len / 48000.0 / (double) juce::jmax (0.25f, speed) * 1e6); }
     juce::int64 endUs() const { return startUs + durationUs(); }
+    /** Ramène les fondus dans la durée du clip : l'entrée d'abord, la sortie prend le reste. Ce qui est
+     *  dessiné, compilé et envoyé à l'oiseau est donc toujours jouable tel quel. */
+    void clampFades()
+    {
+        const int durMs = (int) juce::jmin<juce::int64> (600000, durationUs() / 1000);
+        fadeInMs = juce::jlimit (0, durMs, fadeInMs);
+        fadeOutMs = juce::jlimit (0, durMs - fadeInMs, fadeOutMs);
+    }
 };
 
 struct MontageTrack

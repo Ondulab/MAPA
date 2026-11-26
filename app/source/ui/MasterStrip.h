@@ -7,9 +7,9 @@ public:
     explicit MasterStrip(AppContext& c):ctx(c)
     {
         fader.setSliderStyle(juce::Slider::LinearVertical);fader.setTextBoxStyle(juce::Slider::TextBoxBelow,false,72,24);
-        fader.setNormalisableRange(MapaTheme::faderRange());fader.setValue(ctx.nodes.getMasterDb(),juce::dontSendNotification);
+        fader.setNormalisableRange(MapaTheme::masterRange());fader.setValue(ctx.nodes.getMasterDb(),juce::dontSendNotification);
         fader.setTextValueSuffix(" dB");fader.setDoubleClickReturnValue(true,0);fader.setScrollWheelEnabled(true);
-        fader.setName("Volume master");fader.setTooltip("Volume master · double-clic : 0 dB"_u8);
+        fader.setName("Volume master");fader.setTooltip("Volume master, 0 dB au plus · pour plus de volume : niveau de sortie de chaque oiseau (clic droit → Sortie audio) · double-clic : 0 dB"_u8);
         fader.bind(ctx.midi,{MidiLearn::Target::MasterGain,{}});fader.onValueChange=[this]{ctx.nodes.setMasterDb((float)fader.getValue());};
         addAndMakeVisible(fader);startTimerHz(10);
     }

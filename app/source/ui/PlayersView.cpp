@@ -364,7 +364,7 @@ private:
     {
         auto f = [&] (double x) { return juce::String (x * scale, decimals).replaceCharacter ('.', ','); };
         if (v.isArray() && v.size() == 2)
-            return (double) v[0] == (double) v[1] ? f (v[0]) + unit : f (v[0]) + juce::String::fromUTF8 (" à ") + f (v[1]) + unit;
+            return juce::exactlyEqual ((double) v[0], (double) v[1]) ? f (v[0]) + unit : f (v[0]) + juce::String::fromUTF8 (" à ") + f (v[1]) + unit;
         return v.isVoid() ? juce::String() : f (v) + unit;
     }
 
@@ -1115,11 +1115,11 @@ private:
         d.addTextEditor ("semis", "0", "Hauteur en demi-tons (−24 à +24)"_u8);
         d.addButton ("Calculer", 1, true);
         d.addButton ("Annuler", 0);
-        d.onResult = [this, file, mac = mac, s = slot] (MapaDialog& dlg, int r) {
+        d.onResult = [this, file, m = mac, s = slot] (MapaDialog& dlg, int r) {
             if (r != 1) return;
             const double tempo = dlg.textEditorContents ("tempo").replaceCharacter (',', '.').getDoubleValue();
             const double semis = dlg.textEditorContents ("semis").replaceCharacter (',', '.').replaceCharacter (0x2212, '-').getDoubleValue();
-            renderPitch (mac, s, file, tempo > 0 ? tempo : 1.0, semis);
+            renderPitch (m, s, file, tempo > 0 ? tempo : 1.0, semis);
         };
         d.show();
     }

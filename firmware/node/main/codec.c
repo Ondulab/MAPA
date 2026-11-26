@@ -191,6 +191,25 @@ esp_err_t codec_set_route(int route)
     return wr(ES_DACPOWER, v);
 }
 
+esp_err_t codec_read_reg(uint8_t reg, uint8_t *val)
+{
+    if (s_codec != MAPA_CODEC_ES8388)
+        return ESP_ERR_NOT_SUPPORTED;
+    if (reg > CODEC_REG_LAST)
+        return ESP_ERR_INVALID_ARG;
+    return rd(reg, val);
+}
+
+esp_err_t codec_write_reg(uint8_t reg, uint8_t val)
+{
+    if (s_codec != MAPA_CODEC_ES8388)
+        return ESP_ERR_NOT_SUPPORTED;
+    if (reg > CODEC_REG_LAST)
+        return ESP_ERR_INVALID_ARG;
+    ESP_LOGW(TAG, "diagnostic : reg 0x%02x <- 0x%02x (non mémorisé)", reg, val);
+    return wr(reg, val);
+}
+
 esp_err_t codec_set_output_volume(uint8_t reg_value)
 {
     if (s_codec != MAPA_CODEC_ES8388)

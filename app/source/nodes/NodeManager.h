@@ -84,6 +84,11 @@ public:
     void transportStop (int fadeMs = 300);
     /** Déplacement : en lecture, repart de posUs ; à l'arrêt ou en pause, prépare la pause à posUs. */
     void transportSeek (juce::int64 posUs, int startDelayMs = MAPA_DEFAULT_START_DELAY_MS);
+    /** Boucle de répétition : programme, en lecture, le retour à toUs à la date exacte où la pièce
+     *  atteint fromUs (les oiseaux appliquent le transport à sa date : raccord sans blanc). La position
+     *  affichée suit l'ancienne lecture jusqu'à cette date. Rend true si un raccord est programmé
+     *  (ou l'était déjà), false hors lecture ou si la date tombe à moins de minLeadMs. */
+    bool transportLoop (juce::int64 fromUs, juce::int64 toUs, int minLeadMs);
     TransportState transport() const;
     juce::int64 piecePositionUs() const;
     /** Indice du point d'arrêt où la pièce attend un GO, -1 sinon. */
@@ -149,6 +154,9 @@ private:
     float masterDb = 0.0f;
     TransportState tstate;
     int held = -1;
+    // raccord de boucle programmé (transportLoop) : valable pour la révision loopRev seulement
+    int32_t loopRev = 0;
+    juce::int64 loopFromPos = 0, loopFromT = 0;
     int32_t trigRev = 0, matrixSeq = 0;
     struct PendingSend { juce::String ip; int port = 0; std::vector<juce::uint8> data; int remaining = 0; };
     std::vector<PendingSend> repeats; // déclenchements de lecteurs répétés (même révision)

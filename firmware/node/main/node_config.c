@@ -172,7 +172,10 @@ esp_err_t node_config_set_identity(const char *name, const char *color)
 
 void node_config_apply_audio_out(void)
 {
-    gpio_set_level(BOARD_PA_ENABLE, g_cfg.pa ? 1 : 0);
+    /* l'ampli HP suit le réglage, quelle que soit la sortie (en jack seul, son découpage
+     * peut revenir par la masse dans le casque : c'est à l'utilisateur d'en juger) */
+    const bool pa = g_cfg.pa != 0;
+    gpio_set_level(BOARD_PA_ENABLE, pa ? 1 : 0);
     codec_set_route(g_cfg.route);
     /* ES8388 : 0x1E = 0 dB, pas de 1,5 dB, 0x00 = -45 dB, 0x21 = +4,5 dB */
     int reg = 0x1E + (g_cfg.out_vol_db * 2) / 3;
@@ -181,7 +184,8 @@ void node_config_apply_audio_out(void)
     if (reg > 0x21)
         reg = 0x21;
     codec_set_output_volume((uint8_t)reg);
-    ESP_LOGI(TAG, "sortie : ampli HP %s, sorties %s, volume codec %+d dB", g_cfg.pa ? "ON" : "OFF",
+    ESP_LOGI(TAG, "sortie : ampli HP %s, sorties %s, volume codec %+d dB",
+             pa ? "ON" : "OFF",
              g_cfg.route == 1 ? "casque/ligne" : g_cfg.route == 2 ? "HP" : "casque/ligne + HP", g_cfg.out_vol_db);
 }
 

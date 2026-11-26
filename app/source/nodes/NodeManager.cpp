@@ -250,14 +250,33 @@ void NodeManager::handlePacket (const juce::uint8* data, int len, const juce::St
 
     if (address == MAPA_OSC_METER)
     {
-        const juce::ScopedLock sl (lock);
-        for (auto& n : nodes)
-            if (n.ip == ip && n.port == port)
-            {
-                n.rms = mapa_osc_get_f32 (&m, 0, 0.0f);
-                n.peak = mapa_osc_get_f32 (&m, 1, 0.0f);
-                break;
-            }
+        juce::String warn;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& n : nodes)
+                if (n.ip == ip && n.port == port)
+                {
+                    n.rms = mapa_osc_get_f32 (&m, 0, 0.0f);
+                    n.peak = mapa_osc_get_f32 (&m, 1, 0.0f);
+                    if (n.peak > 1.0f)
+                    {
+                        const double now = juce::Time::getMillisecondCounterHiRes();
+                        // un message par épisode : une saturation qui dure ne remplit pas le journal
+                        if (n.clipMs <= 0 || now - n.clipMs > 10000)
+                        {
+                            n.clipPeak = 0;
+                            warn = "Saturation sur « "_u8 + n.displayName() + " » ("_u8
+                                   + juce::String (juce::Decibels::gainToDecibels (n.peak), 1).replaceCharacter ('.', ',')
+                                   + " dB au-dessus du maximum) : baisser son gain et monter plutôt le niveau de sortie (clic droit → Sortie audio)"_u8;
+                        }
+                        n.clipMs = now;
+                        n.clipPeak = juce::jmax (n.clipPeak, n.peak);
+                    }
+                    break;
+                }
+        }
+        if (warn.isNotEmpty())
+            log (warn);
         return;
     }
 
@@ -332,6 +351,7 @@ void NodeManager::sendAllGainsLocked (int rampMs)
 void NodeManager::sendAudioOutLocked (const NodeInfo& n)
 {
     juce::uint8 out[64];
+    // l'ampli HP suit le choix de l'utilisateur, quelle que soit la sortie
     const int k = mapa_osc_build (out, sizeof out, MAPA_OSC_AUDIO_OUT, "iii", n.paOn ? 1 : 0, n.outRoute, n.outVolDb);
     if (k > 0)
         sendToNode (n, out, k);
@@ -704,7 +724,7 @@ void NodeManager::setSolo (const juce::String& mac, bool s)
 void NodeManager::setMasterDb (float db)
 {
     const juce::ScopedLock sl (lock);
-    masterDb = juce::jlimit (-60.0f, 6.0f, db);
+    masterDb = juce::jlimit (-60.0f, MapaTheme::kMasterMaxDb, db); // le master ne pousse pas le numérique au-delà de 0 dB
     sendAllGainsLocked (40);
     dirty = true;
 }
@@ -810,7 +830,7 @@ void NodeManager::transportPlay (int startDelayMs)
     }
     log ("Lecture : "_u8 + juce::String (count) + (count > 1 ? " oiseaux" : " oiseau")
          + (pos > 0 ? " depuis "_u8 + juce::String ((double) pos * 1e-6, 1) + " s" : juce::String()));
-    detail ("PLAY : départ à T+"_u8 + juce::String (startDelayMs) + " ms, révision " + juce::String (tstate.rev));
+    detail ("PLAY : départ à T+"_u8 + juce::String (startDelayMs) + " ms, révision "_u8 + juce::String (tstate.rev));
 }
 
 void NodeManager::transportPause (int fadeMs)
@@ -868,6 +888,29 @@ void NodeManager::transportSeek (juce::int64 posUs, int startDelayMs)
     broadcastTransportLocked();
 }
 
+bool NodeManager::transportLoop (juce::int64 fromUs, juce::int64 toUs, int minLeadMs)
+{
+    const juce::ScopedLock sl (lock);
+    if (tstate.state != Transport::Play)
+        return false;
+    const auto now = MasterClock::nowUs();
+    if (tstate.rev == loopRev && now < tstate.tMaster)
+        return true; // déjà programmé
+    const auto at = tstate.tMaster + (fromUs - tstate.posUs); // date où la lecture atteint fromUs
+    if (at < now + (juce::int64) juce::jmax (0, minLeadMs) * 1000)
+        return false;
+    loopFromPos = tstate.posUs;
+    loopFromT = tstate.tMaster;
+    tstate.posUs = juce::jmax<juce::int64> (0, toUs);
+    tstate.tMaster = at;
+    tstate.fadeMs = 0;
+    tstate.rev = nextRev (tstate.rev);
+    loopRev = tstate.rev;
+    held = -1;
+    broadcastTransportLocked();
+    return true;
+}
+
 NodeManager::TransportState NodeManager::transport() const
 {
     const juce::ScopedLock sl (lock);
@@ -880,6 +923,8 @@ juce::int64 NodeManager::piecePositionUs() const
     if (tstate.state != Transport::Play)
         return tstate.posUs;
     const auto now = MasterClock::nowUs();
+    if (tstate.rev == loopRev && now < tstate.tMaster)
+        return loopFromPos + juce::jmax<juce::int64> (0, now - loopFromT); // raccord de boucle à venir : ancienne lecture
     return now > tstate.tMaster ? tstate.posUs + (now - tstate.tMaster) : tstate.posUs;
 }
 

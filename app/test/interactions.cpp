@@ -8,6 +8,7 @@
 #include "midi/MidiScope.h"
 #include "project/ProjectStore.h"
 #include "nodes/NodeManager.h"
+#include "core/AppContext.h"
 #include "nodes/DocSync.h"
 #include "files/FileSyncService.h"
 #include "cues/CueList.h"
@@ -79,6 +80,42 @@ static void testStopReconciliation()
     std::cout<<"Transport: lost STOP resent until the bird reports idle, KEY1 local playback preserved"<<std::endl;
 }
 
+// Étagement des gains (26/11/2026) : crête saturée signalée, master plafonné à 0 dB, ampli HP au choix de l'utilisateur.
+static void testGainStaging()
+{
+    NodeManager nm;int port=0;
+    for(int p=39260;p<39300&&port==0;++p)if(nm.start(p))port=p;
+    require(port!=0,"gain staging: master test port available");
+    FakeBird bird(port);
+    bird.hello(MAPA_STATE_IDLE);bird.stopsWithin(150);
+    require(nm.snapshot().size()==1,"gain staging: fake bird discovered");
+    const auto mac=nm.snapshot()[0].mac;
+    auto meter=[&](float peak){juce::uint8 out[64];const int k=mapa_osc_build(out,sizeof out,MAPA_OSC_METER,"ff",0.1,(double)peak);
+        bird.sock.write("127.0.0.1",port,out,k);juce::Thread::sleep(60);};
+    meter(0.9f);
+    require(!nm.snapshot()[0].clipping(juce::Time::getMillisecondCounterHiRes()),"gain staging: a peak below 0 dBFS is not clipping");
+    meter(1.4f);meter(1.6f);
+    const auto n=nm.snapshot()[0];
+    require(n.clipping(juce::Time::getMillisecondCounterHiRes())&&std::abs(n.clipPeak-1.6f)<1e-4f,"gain staging: clipping held with its worst peak");
+    int warnings=0;for(const auto& l:nm.drainLog())warnings+=l.contains("Saturation")?1:0;
+    require(warnings==1,"gain staging: one log line per clipping episode");
+    nm.setMasterDb(6.0f);
+    require(nm.getMasterDb()==0.0f,"gain staging: master capped at 0 dB");
+    // /mapa/audio/out : pa envoyé tel que choisi, y compris en jack seul
+    auto audioOut=[&](int& pa,int& route){const auto end=juce::Time::getMillisecondCounter()+300;
+        while(juce::Time::getMillisecondCounter()<end){if(bird.sock.waitUntilReady(true,20)!=1)continue;
+            juce::uint8 buf[1024];const int r=bird.sock.read(buf,sizeof buf,false);mapa_osc_msg_t m;
+            if(r>0&&mapa_osc_parse(buf,(size_t)r,&m)==0&&juce::String(m.address)==MAPA_OSC_AUDIO_OUT)
+            {pa=mapa_osc_get_i32(&m,0,-1);route=mapa_osc_get_i32(&m,1,-1);return true;}}return false;};
+    int pa=-1,route=-1;
+    nm.setAudioOut(mac,true,1,-6);
+    require(audioOut(pa,route)&&pa==1&&route==1,"gain staging: amplifier left on with the jack only when the user wants it");
+    nm.setAudioOut(mac,false,1,-6);
+    require(audioOut(pa,route)&&pa==0&&route==1,"gain staging: amplifier off on request");
+    nm.stop();
+    std::cout<<"Gain staging: clipping reported once and held 3 s, master capped at 0 dB, amplifier under user control"<<std::endl;
+}
+
 // Transport v2 face au simulateur Python (tools/test_app_transport.py) : la sonde écoute,
 // annonce son port, attend deux oiseaux v2 puis joue lecture / pause / déplacement / arrêt.
 // les répétitions du transport passent par un juce::Timer : la boucle de messages doit tourner
@@ -120,7 +157,7 @@ static int transportV2Probe()
     {
         const auto dir=juce::File::createTempFile("mapa-sync");dir.createDirectory();
         juce::Array<juce::File> wavs;
-        for(auto name:{"pad_a.wav","pad_b.wav"})
+        for(auto name:{"pad_a.wav","pad_b.wav","extra.wav"})
         {
             const auto f=dir.getChildFile(name);
             std::unique_ptr<juce::OutputStream> os=std::make_unique<juce::FileOutputStream>(f);
@@ -138,14 +175,18 @@ static int transportV2Probe()
         waitFor([&]{for(auto&n:birds())if(n.mac==target)return n.state==MAPA_STATE_IDLE;return false;},8);
         if(!fs.syncNode(target)){std::cerr<<"FAIL: sync launched"<<std::endl;return 1;}
         if(!waitFor([&]{return fs.transfer(target).state==FileSyncService::TransferState::Done;},15))
-            {std::cerr<<"FAIL: both required files sent ("<<fs.transfer(target).message<<")"<<std::endl;return 1;}
+            {std::cerr<<"FAIL: library files sent ("<<fs.transfer(target).message<<")"<<std::endl;return 1;}
         if(!waitFor([&]{for(auto&n:birds())if(n.mac==target)return fs.listing(target).ok&&fs.missingOn(n).isEmpty();return false;},8))
             {std::cerr<<"FAIL: nothing missing on the bird after sync"<<std::endl;return 1;}
+        // 26/11/2026 : toute la bibliothèque de la session va sur la SD, même un fichier qu'aucun lecteur n'utilise
+        if(!waitFor([&]{const auto sd=fs.sdSummary(target);return sd.known&&sd.total==3&&sd.present==3&&sd.missingBytes==0;},8)
+           ||fs.listing(target).files.count("extra.wav")==0)
+            {std::cerr<<"FAIL: whole library on the bird's SD"<<std::endl;return 1;}
         const auto card=dir.getChildFile("carte");card.createDirectory();
         fs.scoreJson=[](const juce::String&){return DocSync::emptyScore();};
         if(!fs.exportCard(target,card)||!waitFor([&]{return fs.transfer(target).state==FileSyncService::TransferState::Done;},10))
             {std::cerr<<"FAIL: SD card export"<<std::endl;return 1;}
-        if(!card.getChildFile("pad_a.wav").existsAsFile()||!card.getChildFile("pad_b.wav").existsAsFile()
+        if(!card.getChildFile("pad_a.wav").existsAsFile()||!card.getChildFile("pad_b.wav").existsAsFile()||!card.getChildFile("extra.wav").existsAsFile()
            ||!card.getChildFile("mapa/players.json").loadFileAsString().contains("pad_b.wav")
            ||!card.getChildFile("mapa/score.json").existsAsFile())
             {std::cerr<<"FAIL: SD card content"<<std::endl;return 1;}
@@ -180,6 +221,29 @@ static int transportV2Probe()
     nm.stop();
     std::cout<<"Transport v2: play, pause, seek, resume, stop acknowledged despite 30 % losses; required files synced and SD card exported; players and score pushed; pad toggled; hold point and GO"<<std::endl;
     return 0;
+}
+
+// Boucle de répétition : raccord programmé à la date exacte de la fin, position continue jusque-là.
+static void testRehearsalLoop()
+{
+    NodeManager nm;
+    nm.transportSeek(9000000);
+    nm.transportPlay(100);
+    const auto t=nm.transport();
+    require(nm.transportLoop(9400000,8000000,50),"loop jump scheduled ahead");
+    const auto u=nm.transport();
+    require(u.rev!=t.rev&&u.state==NodeManager::Transport::Play&&u.posUs==8000000&&u.tMaster==t.tMaster+400000,
+            "loop jump dated exactly at the loop end");
+    require(nm.piecePositionUs()==9000000,"position follows the old playback until the jump");
+    require(nm.transportLoop(9400000,8000000,50)&&nm.transport().rev==u.rev,"already scheduled: no new revision");
+    nm.transportSeek(9300000,100);
+    require(nm.piecePositionUs()==9300000,"a seek cancels the scheduled jump");
+    require(!nm.transportLoop(9350000,8000000,300),"jump too close to now is refused");
+    nm.transportPause();
+    require(!nm.transportLoop(9400000,8000000,50),"no loop jump while paused");
+    AppContext::RehearsalLoop l;l.setRange(5000000,2000000);
+    require(l.startUs==2000000&&l.endUs==5000000&&l.hasRange(),"range dragged to the left is sorted");
+    std::cout<<"Rehearsal loop: jump dated at the loop end, position continuous, seek cancels, refused when too close or paused"<<std::endl;
 }
 
 // Import : un AIFF 44,1 kHz devient un WAV 48 kHz 24 bits, même durée, même hauteur.
@@ -512,6 +576,8 @@ int main(int argc,char** argv)
     juce::ScopedJuceInitialiser_GUI init;
     if(argc>1&&juce::String(argv[1])=="--transport-v2")return transportV2Probe();
     testStopReconciliation();
+    testGainStaging();
+    testRehearsalLoop();
     testConversion();
     testPreview();
     testRoles();

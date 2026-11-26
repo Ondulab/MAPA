@@ -213,13 +213,10 @@ void PreviewEngine::transport (int st, juce::int64 posUs, int fadeMs)
 juce::int64 PreviewEngine::positionUs() const
 {
     const juce::ScopedLock sl (birdsLock);
-    for (auto& [mac, b] : birds)
-    {
-        pb_status_t st;
-        pb_status (&b->pb, &st);
-        return st.piece_pos_us; // tous les oiseaux partagent l'horloge de la pré-écoute
-    }
-    return 0;
+    if (birds.empty()) return 0;
+    pb_status_t st;
+    pb_status (&birds.begin()->second->pb, &st);
+    return st.piece_pos_us; // tous les oiseaux partagent l'horloge de la pré-écoute
 }
 
 int PreviewEngine::transportState() const { return state.load(); }
@@ -372,7 +369,7 @@ void PreviewEngine::audioDeviceIOCallbackWithContext (const float* const*, int, 
                                                       const juce::AudioIODeviceCallbackContext&)
 {
     if (numOut <= 0) return;
-    if (deviceRate == (double) PB_RATE)
+    if (juce::exactlyEqual (deviceRate, (double) PB_RATE))
     {
         if (block.size() < (size_t) (2 * numSamples)) block.resize ((size_t) (2 * numSamples));
         render48k (block.data(), numSamples);

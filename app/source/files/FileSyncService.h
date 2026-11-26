@@ -16,8 +16,10 @@ class NodeManager;
  * - La bibliothèque est une liste de WAV locaux ; le nom de fichier sert
  *   d'identifiant sur la SD (racine).
  * - Un thread interroge GET /files sur chaque nœud en ligne (toutes les 5 s).
- * - « Synchroniser » envoie (PUT /files/<nom>) le fichier affecté à chaque
- *   nœud si son SHA-256 diffère, puis vérifie la copie enregistrée sur SD.
+ * - « Synchroniser » envoie (PUT /files/<nom>) à chaque nœud toute la
+ *   bibliothèque de la session, plus les fichiers de ses lecteurs et de son
+ *   montage, quand le SHA-256 diffère, puis vérifie la copie enregistrée sur SD.
+ *   Rien n'est effacé : les fichiers des autres sessions restent sur la SD.
  *   Jusqu'à 4 vérifications/envois en parallèle, progression et annulation.
  */
 class FileSyncService : private juce::Thread
@@ -56,7 +58,16 @@ public:
         juce::String message;
     };
 
-    enum class FileStatus { NoAssignment, Unknown, Present, Missing, Different };
+    /** La bibliothèque de la session sur la SD d'un oiseau, d'après la dernière liste (nom et taille). */
+    struct SdSummary
+    {
+        bool known = false;          // liste de la SD reçue
+        int present = 0, total = 0;  // fichiers de la bibliothèque présents à la bonne taille / fichiers de la bibliothèque
+        int others = 0;              // autres WAV de la SD (autres sessions), conservés
+        juce::int64 missingBytes = 0; // à envoyer
+        int freeMb = -1;
+        bool roomShort() const { return freeMb >= 0 && missingBytes > (juce::int64) freeMb * 1024 * 1024; }
+    };
 
     explicit FileSyncService (NodeManager& nodes);
     ~FileSyncService() override;
@@ -72,7 +83,7 @@ public:
     // --- état distant
     RemoteListing listing (const juce::String& mac) const;
     Transfer transfer (const juce::String& mac) const;
-    FileStatus status (const juce::String& mac, const juce::String& assignedFile) const;
+    SdSummary sdSummary (const juce::String& mac) const;
     void refreshNow() { notify(); }
 
     // --- fichiers requis par un oiseau (plan 0.3, E6) : fichier affecté (0.2), lecteurs, montage
@@ -81,14 +92,16 @@ public:
     /** Partition JSON d'un oiseau pour l'export de carte SD ; fourni par l'app. */
     std::function<juce::String (const juce::String& mac)> scoreJson;
     juce::StringArray requiredFiles (const NodeInfo& n) const;
+    /** Fichiers envoyés par « Synchroniser » : toute la bibliothèque de la session, puis les fichiers requis. */
+    juce::StringArray syncFiles (const NodeInfo& n) const;
     /** Fichiers requis absents de la SD, ou de taille différente (d'après la dernière liste). Vide si inconnu. */
     juce::StringArray missingOn (const NodeInfo& n) const;
 
     // --- synchronisation
-    /** Vérifie chaque fichier requis, envoie ceux qui diffèrent. Retourne le nombre d'oiseaux visés. */
+    /** Vérifie chaque fichier de syncFiles(), envoie ceux qui diffèrent. Retourne le nombre d'oiseaux visés. */
     int syncAll();
     bool syncNode (const juce::String& mac);
-    /** Écrit sur une carte SD branchée au Mac (racine `root`) les fichiers requis de l'oiseau, ses lecteurs et sa
+    /** Écrit sur une carte SD branchée au Mac (racine `root`) la bibliothèque et les fichiers requis de l'oiseau, ses lecteurs et sa
      *  partition (dossier mapa/). En tâche de fond ; progression dans transfer (mac). */
     bool exportCard (const juce::String& mac, const juce::File& root);
     void cancelAll();

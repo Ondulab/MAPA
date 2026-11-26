@@ -25,6 +25,7 @@ struct Options
 inline juce::PopupMenu audioOutMenu (const NodeInfo& n)
 {
     juce::PopupMenu m;
+    // choix laissé à l'utilisateur quelle que soit la sortie (en jack seul, le découpage de l'ampli peut s'entendre au casque)
     m.addSectionHeader ("Ampli HP intégré"_u8);
     m.addItem (300, "Ampli HP activé"_u8, true, n.paOn);
     m.addItem (301, "Ampli HP coupé"_u8, true, ! n.paOn);

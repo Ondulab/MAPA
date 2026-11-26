@@ -18,11 +18,13 @@ mapa_fx_config_t mapa_fx_defaults(void)
     return c;
 }
 static bool range(float v, float lo, float hi) { return isfinite(v) && v >= lo && v <= hi; }
+/* Égalité exacte voulue (identité de configuration), sans -Wfloat-equal. */
+static bool same(float a, float b) { return a <= b && a >= b; }
 bool mapa_fx_valid(const mapa_fx_config_t *c)
 {
     if (!c || (c->enabled != 0 && c->enabled != 1) || (c->limiter != 0 && c->limiter != 1)) return false;
-    if (!(c->hpf_hz == 0 || range(c->hpf_hz, 20, 20000)) ||
-        !(c->lpf_hz == 0 || range(c->lpf_hz, 20, 20000))) return false;
+    if (!(same(c->hpf_hz, 0) || range(c->hpf_hz, 20, 20000)) ||
+        !(same(c->lpf_hz, 0) || range(c->lpf_hz, 20, 20000))) return false;
     for (int i = 0; i < MAPA_FX_BANDS; ++i)
         if (!range(c->eq[i].hz, 20, 20000) || !range(c->eq[i].db, -12, 12) || !range(c->eq[i].q, .25f, 8)) return false;
     return range(c->ceiling_db, -18, -0.3f) && range(c->release_ms, 20, 1000)
@@ -35,14 +37,14 @@ bool mapa_fx_valid(const mapa_fx_config_t *c)
 }
 bool mapa_fx_equal(const mapa_fx_config_t *a, const mapa_fx_config_t *b)
 {
-    if (a->enabled != b->enabled || a->hpf_hz != b->hpf_hz || a->lpf_hz != b->lpf_hz ||
-        a->limiter != b->limiter || a->ceiling_db != b->ceiling_db || a->release_ms != b->release_ms || a->delay != b->delay || a->delay_ms != b->delay_ms ||
-        a->feedback != b->feedback || a->mix != b->mix || a->tone_hz != b->tone_hz ||
-        a->reverb != b->reverb || a->reverb_decay != b->reverb_decay || a->reverb_damping != b->reverb_damping ||
-        a->reverb_mix != b->reverb_mix || a->reverb_predelay != b->reverb_predelay ||
+    if (a->enabled != b->enabled || !same(a->hpf_hz, b->hpf_hz) || !same(a->lpf_hz, b->lpf_hz) ||
+        a->limiter != b->limiter || !same(a->ceiling_db, b->ceiling_db) || !same(a->release_ms, b->release_ms) || a->delay != b->delay || !same(a->delay_ms, b->delay_ms) ||
+        !same(a->feedback, b->feedback) || !same(a->mix, b->mix) || !same(a->tone_hz, b->tone_hz) ||
+        a->reverb != b->reverb || !same(a->reverb_decay, b->reverb_decay) || !same(a->reverb_damping, b->reverb_damping) ||
+        !same(a->reverb_mix, b->reverb_mix) || !same(a->reverb_predelay, b->reverb_predelay) ||
         a->filters_on != b->filters_on || a->eq_on != b->eq_on || a->modules != b->modules) return false;
     for (int i = 0; i < MAPA_FX_BANDS; ++i)
-        if (a->eq[i].hz != b->eq[i].hz || a->eq[i].db != b->eq[i].db || a->eq[i].q != b->eq[i].q) return false;
+        if (!same(a->eq[i].hz, b->eq[i].hz) || !same(a->eq[i].db, b->eq[i].db) || !same(a->eq[i].q, b->eq[i].q)) return false;
     return true;
 }
 int mapa_fx_encode(uint8_t *out, size_t cap, int32_t revision, const mapa_fx_config_t *c)

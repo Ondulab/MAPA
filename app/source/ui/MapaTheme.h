@@ -63,6 +63,16 @@ inline juce::NormalisableRange<double> faderRange()
     return r;
 }
 
+/** Master : -60 = -inf .. 0 dB. Au-delà de 0 dB, le numérique écrête (le gain d'une tranche suffit à remonter
+ *  un fichier faible) ; le volume d'écoute se règle par le niveau de sortie analogique de chaque oiseau. */
+constexpr float kMasterMaxDb = 0.0f;
+inline juce::NormalisableRange<double> masterRange()
+{
+    juce::NormalisableRange<double> r (-60.0, kMasterMaxDb, 0.1);
+    r.setSkewForCentre (-15.0);
+    return r;
+}
+
 inline float dbToGain (float db) { return db <= -60.0f ? 0.0f : std::pow (10.0f, db / 20.0f); }
 
 inline juce::String formatDb (float db)

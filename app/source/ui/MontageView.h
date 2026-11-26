@@ -9,10 +9,15 @@
 /**
  * Onglet Montage (plan 0.3, lot 3) : une timeline pour toute la salle, inspirée
  * de Reaper et d'Ardour. Pistes groupées par oiseau (pic de voix affiché),
- * clips à forme d'onde déplaçables entre pistes et oiseaux, bords à rogner,
- * poignées de fondu, magnétisme (grille, marqueurs, bords voisins), marqueurs
- * et points d'arrêt sur la règle, boucle de répétition, clips absents de la SD
- * hachurés, inspecteur du clip sélectionné, annuler / rétablir. Un geste qui
+ * clips à forme d'onde déplaçables entre pistes et oiseaux. Prises comme dans
+ * Reaper : coins hauts = fondus (clic droit = courbe), bords dans la moitié
+ * basse = rognage, ligne horizontale = gain (double-clic : 0 dB), valeur affichée
+ * près du pointeur pendant le geste ; ⌘ ou ⌥ en glissant un clip = le copier
+ * (l'original reste en place, la copie est sélectionnée). Magnétisme (grille, marqueurs, bords voisins),
+ * marqueurs et points d'arrêt sur la règle, boucle de répétition (glisser sur la
+ * règle = plage, bords déplaçables ; clic simple = lecture ici), clips absents de
+ * la SD hachurés, volet de droite pour le clip sélectionné (replié par un clic
+ * dans le vide), annuler / rétablir. Un geste qui
  * ferait dépasser le budget de voix d'un oiseau est refusé, avec sa date.
  * Mode Spectacle : lecture seule (la règle déplace toujours la lecture).
  *
@@ -38,6 +43,8 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void setStatus (const juce::String& text, bool error = false);
+    /** Sélectionne un clip (0 = aucun) et ouvre ou replie le volet de droite. */
+    void selectClip (uint32_t id);
 
     AppContext& ctx;
     Montage& montage;

@@ -42,6 +42,7 @@ MontageClip clipFromVar (const juce::var& v)
     c.matrix = juce::jlimit (-1, PB_MATRIX - 1, (int) v.getProperty ("matrix", -1));
     if (! std::isfinite (c.speed)) c.speed = 1.0f;
     if (! std::isfinite (c.gainDb)) c.gainDb = 0.0f;
+    c.clampFades(); // sessions antérieures : un fondu plus long que le clip
     return c;
 }
 
@@ -108,6 +109,8 @@ bool Montage::edit (const juce::String& description, std::function<void (State&)
     auto before = state();
     auto after = before;
     f (after);
+    for (auto& t : after.tracks)
+        for (auto& c : t.clips) c.clampFades(); // rognage, vitesse ou saisie : les fondus suivent la durée
     // budget de voix : un oiseau qui tenait doit tenir encore
     std::set<juce::String> roles;
     for (const auto& t : after.tracks) roles.insert (t.role);

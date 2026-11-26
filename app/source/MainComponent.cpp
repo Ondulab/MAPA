@@ -3,6 +3,7 @@
 #include "ui/ReadinessPanel.h"
 #include "ui/MontageView.h"
 #include "core/Text.h"
+#include "core/MasterClock.h"
 #include "nodes/FxParameters.h"
 #include "MapaVersion.h"
 #include "ui/AboutDialog.h"
@@ -193,7 +194,7 @@ void MainComponent::handleMidi (const MidiLearn::Target& t, float norm)
     switch (t.kind)
     {
         case K::NodeGain: nodes.setGainDb (mac, db, AppContext::kGainRampMs); break;
-        case K::MasterGain: nodes.setMasterDb (db); break;
+        case K::MasterGain: nodes.setMasterDb ((float) masterRange().convertFrom0to1 (juce::jlimit (0.0, 1.0, (double) norm))); break;
         case K::Play: nodes.transportPlay (nodes.suggestedStartDelayMs()); break;
         case K::Stop: nodes.transportStop (300); break;
         case K::Pause: nodes.transportPause (10); break;
@@ -257,10 +258,20 @@ void MainComponent::timerCallback()
 
     followPreview();
 
-    // boucle de répétition (E11) : en lecture, la fin de la boucle relance son début
-    if (ctx.loop.on && ctx.loop.endUs > ctx.loop.startUs + 100000 && nodes.isPlaying()
-        && nodes.piecePositionUs() >= ctx.loop.endUs)
-        nodes.transportSeek (ctx.loop.startUs, nodes.suggestedStartDelayMs());
+    // boucle de répétition (E11) : en lecture, la fin de la boucle relance son début. Le raccord est
+    // programmé à l'avance à la date exacte de la fin (les oiseaux l'appliquent à l'échantillon près) ;
+    // une lecture partie après la fin de la boucle n'est pas ramenée en arrière (comme dans Reaper).
+    if (ctx.loop.on && ctx.loop.endUs >= ctx.loop.startUs + AppContext::kMinLoopUs && nodes.isPlaying())
+    {
+        const auto pos = nodes.piecePositionUs();
+        const int delayMs = nodes.suggestedStartDelayMs();
+        const auto leadUs = (juce::int64) (delayMs + 250) * 1000; // délai réseau + période de cette minuterie (100 ms) + marge
+        bool scheduled = false;
+        if (pos < ctx.loop.endUs && pos >= ctx.loop.endUs - leadUs)
+            scheduled = nodes.transportLoop (ctx.loop.endUs, ctx.loop.startUs, delayMs);
+        if (! scheduled && pos >= ctx.loop.endUs - delayMs * 1000 && pos < ctx.loop.endUs + 1000000)
+            nodes.transportSeek (ctx.loop.startUs, delayMs); // raccord manqué (boucle très courte, minuterie en retard)
+    }
 
     // sauvegarde automatique toutes les 5 s si quelque chose a changé
     if (++autosaveTicks >= 50)
@@ -509,6 +520,7 @@ void MainComponent::showShortcutsHelp()
                     "Poignées des effets : glisser, molette (Maj : pas fin), double-clic : défaut\n"
                     "Double-clic sur un oiseau du plan : identifier · double-clic sur un fader : 0 dB\n"
                     "Molette sur un oiseau du plan : gain par pas de 0,5 dB\n"
+                    "Montage : ⌘ ou ⌥ en glissant un clip : le copier (⌘D : copie juste après)\n"
                     "Clic droit sur un oiseau (plan, mixer, onglet Oiseaux) : menu de l’oiseau"_u8);
     d.addButton ("Fermer", 0, true);
     d.show();
@@ -567,8 +579,8 @@ void MainComponent::followMatrix()
     for (const auto* s : matrix)
     {
         const auto g = Dbap::gains (s->positionAt (moving ? t - s->startUs : 0), speakers, s->rolloffDb, s->blurM);
-        const float master = juce::Decibels::decibelsToGain (s->gainDb, -80.0f);
-        for (size_t i = 0; i < birds.size(); ++i) gains[i][(size_t) s->matrixChannel] = g[i] * master;
+        const float level = juce::Decibels::decibelsToGain (s->gainDb, -80.0f);
+        for (size_t i = 0; i < birds.size(); ++i) gains[i][(size_t) s->matrixChannel] = g[i] * level;
     }
     const double now = juce::Time::getMillisecondCounterHiRes();
     for (size_t i = 0; i < birds.size(); ++i)
@@ -608,10 +620,10 @@ void MainComponent::followStream()
     {
         const auto* s = live[k];
         const auto g = Dbap::gains (s->positionAt (moving ? t - s->startUs : 0), speakers, s->rolloffDb, s->blurM);
-        const float master = juce::Decibels::decibelsToGain (s->gainDb, -80.0f);
+        const float level = juce::Decibels::decibelsToGain (s->gainDb, -80.0f);
         size_t r = 0;
         for (size_t i = 0; i < birds.size(); ++i)
-            if (r < routes.size() && routes[r].mac == birds[i].mac) routes[r++].gains[k] = g[i] * master;
+            if (r < routes.size() && routes[r].mac == birds[i].mac) routes[r++].gains[k] = g[i] * level;
     }
     stream.setRoutes (routes);
     if (live.empty()) { stream.stop(); nodes.log ("Direct arrêté : plus aucune source « Direct » sur le plan"_u8); }
@@ -639,6 +651,8 @@ void MainComponent::followPreview()
     }
     const auto t = nodes.transport();
     if (t.rev == previewRev) return;
+    // départ ou raccord de boucle daté : appliqué à sa date, comme sur les oiseaux
+    if (t.state == NodeManager::Transport::Play && t.tMaster > MasterClock::nowUs()) return;
     previewRev = t.rev;
     const auto st = (int) t.state;
     preview.transport (st, st == MAPA_TRANSPORT_PLAY ? nodes.piecePositionUs() : t.posUs, juce::jmax (10, t.fadeMs));

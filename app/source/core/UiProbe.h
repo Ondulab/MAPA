@@ -104,7 +104,7 @@ private:
         static void setGhost (juce::Point<float> screen)
         {
             float mainHeight = 0;
-            if (auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) mainHeight = (float) primary->totalArea.getHeight();
+            if (auto* primary = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) mainHeight = primary->logicalBounds.getHeight();
             ghostAppKit = { (double) screen.x, (double) (mainHeight - screen.y) };
         }
     };
@@ -283,7 +283,7 @@ private:
                 if (peer->getComponent().isVisible()) all = all.isEmpty() ? peer->getBounds() : all.getUnion (peer->getBounds());
         if (all.isEmpty()) return "err aucune fenêtre"_u8;
         all = all.withSizeKeepingCentre (juce::jmin (all.getWidth(), 4096), juce::jmin (all.getHeight(), 4096));
-        juce::Image canvas (juce::Image::ARGB, juce::roundToInt (all.getWidth() * scale), juce::roundToInt (all.getHeight() * scale), true);
+        juce::Image canvas (juce::Image::ARGB, juce::roundToInt ((float) all.getWidth() * scale), juce::roundToInt ((float) all.getHeight() * scale), true);
         juce::Graphics g (canvas);
         g.addTransform (juce::AffineTransform::scale (scale));
         g.fillAll (juce::Colours::black);

@@ -677,6 +677,25 @@ def cmd_wifi(ns):
         print(f"erreur HTTP {e.code} : {e.read().decode(errors='replace').strip()}")
 
 
+def cmd_codec(ns):
+    """Diagnostic : lit les registres de l'ES8388, ou écrit REG=VAL (non mémorisé, firmware 0.3.1+)."""
+    try:
+        for w in ns.writes:
+            reg, _, val = w.partition("=")
+            if not val:
+                raise ValueError(f"attendu REG=VAL, reçu « {w} »")
+            req = urllib.request.Request(f"http://{ns.node}/codec?reg={int(reg, 0)}&val={int(val, 0)}", data=b"", method="POST")
+            with urllib.request.urlopen(req, timeout=5) as r:
+                back = json.load(r)
+            print(f"0x{back['reg']:02x} <- 0x{back['val']:02x}")
+        with urllib.request.urlopen(f"http://{ns.node}/codec", timeout=5) as r:
+            regs = json.load(r)["regs"]
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"refusé ({e.code}) : {e.read().decode(errors='replace')}")
+    for row in range(0, len(regs), 8):
+        print(f"0x{row:02x}  " + " ".join(f"{v:02x}" for v in regs[row:row + 8]))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -751,6 +770,11 @@ def main():
     sp.add_argument("ssid")
     sp.add_argument("password", nargs="?", default="", help="vide = réseau ouvert")
     sp.set_defaults(func=cmd_wifi)
+
+    sp = sub.add_parser("codec", help="diagnostic : registres du codec ES8388 (0.3.1+), REG=VAL pour écrire (non mémorisé)")
+    sp.add_argument("node", help="IP du nœud")
+    sp.add_argument("writes", nargs="*", metavar="REG=VAL", help="ex. 0x00=0x16 ; valeurs décimales ou 0x…")
+    sp.set_defaults(func=cmd_codec)
 
     ns = p.parse_args()
     try:

@@ -15,7 +15,7 @@ using FS = FileSyncService;
 namespace
 {
 // l'essentiel d'abord (préparer le concert), le diagnostic derrière « Détails techniques »
-enum Col { cName = 1, cState, cFile, cLoop, cOnSd, cTransfer, cSd, cFw, cIp, cRssi, cRtt, cOffset, cCodec, cPsram, cMac, cSeen };
+enum Col { cName = 1, cState, cOnSd, cTransfer, cSd, cFw, cIp, cRssi, cRtt, cOffset, cCodec, cPsram, cMac, cSeen };
 constexpr int kDetailCols[] { cIp, cRssi, cRtt, cOffset, cCodec, cPsram, cMac, cSeen };
 
 juce::String stateName (int s)
@@ -56,6 +56,8 @@ class NodesView::LibraryModel : public juce::TableListBoxModel
 public:
     explicit LibraryModel (AppContext& c) : ctx (c) {}
     std::vector<FS::LibraryItem> items;
+    std::map<juce::String, int> onBirds; // nom -> oiseaux dont la SD a le fichier (taille identique)
+    int birdsKnown = 0;                  // oiseaux en ligne dont la liste SD est connue
 
     int getNumRows() override { return (int) items.size(); }
     void paintRowBackground (juce::Graphics& g, int row, int, int, bool sel) override
@@ -66,12 +68,25 @@ public:
     {
         if (row >= (int) items.size()) return;
         const auto& it = items[(size_t) row];
-        g.setColour (it.file.existsAsFile() ? (it.valid ? kText : kAmber) : kRed);
         g.setFont (juce::FontOptions (kFontLabel));
+        if (col == 4)
+        {
+            const int n = onBirds.count (it.name) ? onBirds.at (it.name) : 0;
+            g.setColour (birdsKnown == 0 || ! it.valid ? kTextMuted : n < birdsKnown ? kAmber : kText);
+            g.drawText (birdsKnown == 0 || ! it.valid ? juce::String ("-") : juce::String (n) + "/" + juce::String (birdsKnown),
+                        6, 0, w - 10, h, juce::Justification::centredLeft, true);
+            return;
+        }
+        g.setColour (it.file.existsAsFile() ? (it.valid ? kText : kAmber) : kRed);
         const juce::String s = col == 1 ? it.name : col == 2 ? it.format : Format::bytes (it.size);
         g.drawText (it.file.existsAsFile() || col != 1 ? s : s + " (introuvable)", 6, 0, w - 10, h, juce::Justification::centredLeft, true);
     }
-    juce::String getCellTooltip (int row, int) override { return row < (int) items.size() ? items[(size_t) row].file.getFullPathName() : juce::String(); }
+    juce::String getCellTooltip (int row, int col) override
+    {
+        if (row >= (int) items.size()) return {};
+        if (col == 4) return "Oiseaux en ligne dont la carte SD contient ce fichier (même taille) ; « Synchroniser les SD » complète les autres"_u8;
+        return items[(size_t) row].file.getFullPathName();
+    }
     void deleteKeyPressed (int row) override
     {
         if (row < (int) items.size()) { ctx.files.removeFromLibrary (items[(size_t) row].name); ctx.nodes.markDirty(); }
@@ -89,9 +104,7 @@ NodesView::NodesView (AppContext& c) : ctx (c)
     auto& h = table.getHeader();
     h.addColumn ("Oiseau", cName, 140);
     h.addColumn ("État"_u8, cState, 80);
-    h.addColumn ("Fichier affecté"_u8, cFile, 200);
-    h.addColumn ("Boucle", cLoop, 56, 56, 56);
-    h.addColumn ("Sur la SD", cOnSd, 140);
+    h.addColumn ("Bibliothèque sur la SD"_u8, cOnSd, 200);
     h.addColumn ("Transfert", cTransfer, 160);
     h.addColumn ("SD libre", cSd, 80);
     h.addColumn ("Firmware", cFw, 120);
@@ -112,6 +125,7 @@ NodesView::NodesView (AppContext& c) : ctx (c)
     libTable.getHeader().addColumn ("Fichier", 1, 170);
     libTable.getHeader().addColumn ("Format", 2, 120);
     libTable.getHeader().addColumn ("Taille", 3, 70);
+    libTable.getHeader().addColumn ("Oiseaux", 4, 60);
     libTable.setMultipleSelectionEnabled (true);
     libTable.getHeader().setStretchToFitActive (true);
     addAndMakeVisible (libTable);
@@ -135,8 +149,8 @@ NodesView::NodesView (AppContext& c) : ctx (c)
         ctx.nodes.markDirty();
     };
     syncButton.setColour (juce::TextButton::buttonColourId, kCyan.withAlpha (0.2f));
-    syncButton.setTooltip ("Envoie à chaque oiseau les fichiers de ses lecteurs et de son montage, seulement s’ils manquent ou ont changé (oiseaux au repos)"_u8);
-    cardButton.setTooltip ("Écrit sur une carte SD branchée au Mac les fichiers, les lecteurs et la partition de l’oiseau sélectionné"_u8);
+    syncButton.setTooltip ("Copie toute la bibliothèque de la session sur la carte SD de chaque oiseau en ligne, seulement les fichiers qui manquent ou ont changé (oiseaux au repos). Les fichiers des autres sessions restent sur la SD."_u8);
+    cardButton.setTooltip ("Écrit sur une carte SD branchée au Mac la bibliothèque, les lecteurs et la partition de l’oiseau sélectionné"_u8);
     cardButton.onClick = [this] { exportCard(); };
     planButton.setTooltip ("Ajoute un rôle d’oiseau sans carte : on le place, on lui donne lecteurs et montage, puis on l’associe à une carte sur place (menu de l’oiseau)"_u8);
     planButton.onClick = [this] {
@@ -166,7 +180,7 @@ NodesView::NodesView (AppContext& c) : ctx (c)
         addAndMakeVisible (b);
     addAndMakeVisible (detailsButton);
 
-    hint.setText ("Glissez des WAV (48 kHz, 16 ou 24 bits) dans la bibliothèque · double-clic sur un nom : renommer · sur l’état SD : synchroniser cet oiseau"_u8, juce::dontSendNotification);
+    hint.setText ("Glissez des WAV dans la bibliothèque : « Synchroniser les SD » les copie sur chaque oiseau, sans effacer les autres fichiers · double-clic sur un nom : renommer · sur l’état SD : synchroniser cet oiseau"_u8, juce::dontSendNotification);
     hint.setColour (juce::Label::textColourId, kHint);
     hint.setFont (juce::FontOptions (kFontSmall));
     addAndMakeVisible (hint);
@@ -198,6 +212,22 @@ void NodesView::timerCallback()
 {
     snap = ctx.nodes.snapshot();
     libModel->items = ctx.files.library();
+    {
+        // présence de chaque fichier de la bibliothèque sur les oiseaux en ligne (dernière liste SD)
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        libModel->onBirds.clear();
+        libModel->birdsKnown = 0;
+        for (const auto& n : snap)
+        {
+            if (n.isVirtual() || ! n.isOnline (now, ctx.nodes.timeoutMs())) continue;
+            const auto l = ctx.files.listing (n.mac);
+            if (! l.ok) continue;
+            ++libModel->birdsKnown;
+            for (const auto& it : libModel->items)
+                if (auto f = l.files.find (it.name); f != l.files.end() && f->second == it.size)
+                    ++libModel->onBirds[it.name];
+        }
+    }
     table.updateContent();
     libTable.updateContent();
     for (int i = 0; i < (int) snap.size(); ++i)
@@ -312,15 +342,22 @@ void NodesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, bo
         case cSd: s = n.everSeen ? (n.sdFreeMb >= 0 ? Format::megabytes (n.sdFreeMb) : juce::String ("pas de SD")) : "-"; c = kTextMuted; break;
         case cSeen: s = n.everSeen ? juce::String ((now - n.lastSeenMs) / 1000.0, 1) + " s" : "jamais"; break;
         case cOnSd:
-            switch (ctx.files.status (n.mac, n.file))
+        {
+            const auto sd = ctx.files.sdSummary (n.mac);
+            c = kTextMuted;
+            if (n.isVirtual()) s = "-";
+            else if (! online) s = "hors ligne";
+            else if (! sd.known) s = "lecture de la SD…"_u8;
+            else if (sd.total == 0) s = "bibliothèque vide"_u8;
+            else if (sd.present == sd.total) { s = "complète ("_u8 + juce::String (sd.total) + "/" + juce::String (sd.total) + ")"; c = kText; }
+            else
             {
-                case FS::FileStatus::NoAssignment: s = n.defaultFile.isNotEmpty() ? "par défaut : "_u8 + n.defaultFile : juce::String ("-"); c = kTextMuted; break;
-                case FS::FileStatus::Unknown: s = online ? "lecture de la SD…"_u8 : "hors ligne"; c = kTextMuted; break;
-                case FS::FileStatus::Present: s = "présent · à vérifier"_u8; c = kTextMuted; break;
-                case FS::FileStatus::Missing: s = "manquant"; c = kAmber; break;
-                case FS::FileStatus::Different: s = "taille différente"_u8; c = kAmber; break;
+                s = juce::String (sd.present) + "/" + juce::String (sd.total) + " · " + juce::String (sd.total - sd.present) + " à envoyer"_u8;
+                c = kAmber;
+                if (sd.roomShort()) { s = juce::String (sd.present) + "/" + juce::String (sd.total) + " · place insuffisante"_u8; c = kRed; }
             }
             break;
+        }
         case cTransfer:
         {
             const auto t = ctx.files.transfer (n.mac);
@@ -360,59 +397,18 @@ void NodesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, bo
     g.drawText (s, col == cName ? 20 : 4, 0, w - (col == cName ? 24 : 8), h, juce::Justification::centredLeft, true);
 }
 
-juce::Component* NodesView::refreshComponentForCell (int row, int col, bool, juce::Component* existing)
+juce::String NodesView::getCellTooltip (int row, int col)
 {
-    if (row < 0 || row >= (int) snap.size() || (col != cLoop && col != cFile))
-    {
-        delete existing;
-        return nullptr;
-    }
-    const auto mac = snap[(size_t) row].mac;
-    if (col == cLoop)
-    {
-        auto* tb = dynamic_cast<juce::ToggleButton*> (existing);
-        if (tb == nullptr)
-        {
-            delete existing;
-            tb = new juce::ToggleButton();
-            tb->setTooltip ("Lire en boucle"_u8);
-        }
-        tb->setToggleState (snap[(size_t) row].loop, juce::dontSendNotification);
-        tb->onClick = [this, tb, mac] { ctx.nodes.setLoop (mac, tb->getToggleState()); };
-        return tb;
-    }
-    auto* combo = dynamic_cast<juce::ComboBox*> (existing);
-    if (combo == nullptr)
-    {
-        delete existing;
-        combo = new juce::ComboBox();
-        combo->setColour (juce::ComboBox::backgroundColourId, kSurface);
-        combo->setColour (juce::ComboBox::outlineColourId, kBorder);
-        combo->setColour (juce::ComboBox::textColourId, kText);
-        combo->setColour (juce::ComboBox::arrowColourId, kHandle);
-    }
-    const auto current = snap[(size_t) row].file;
-    // reconstruit la liste seulement si elle a changé (sinon le menu ouvert se fermerait)
-    juce::StringArray wanted { "Fichier par défaut"_u8 };
-    for (auto& it : libModel->items) wanted.add (it.name);
-    for (auto& [name, size] : ctx.files.listing (mac).files) // + les WAV déjà sur la SD de l'oiseau
-        if (name.endsWithIgnoreCase (".wav") && ! wanted.contains (name)) wanted.add (name);
-    if (current.isNotEmpty() && ! wanted.contains (current)) wanted.add (current);
-    juce::StringArray have;
-    for (int i = 0; i < combo->getNumItems(); ++i) have.add (combo->getItemText (i));
-    if (have != wanted)
-    {
-        combo->clear (juce::dontSendNotification);
-        for (int i = 0; i < wanted.size(); ++i) combo->addItem (wanted[i], i + 1);
-    }
-    const int idx = current.isEmpty() ? 0 : wanted.indexOf (current);
-    combo->setSelectedItemIndex (juce::jmax (0, idx), juce::dontSendNotification);
-    combo->onChange = [this, combo, mac] {
-        const int i = combo->getSelectedItemIndex();
-        ctx.nodes.setFile (mac, i <= 0 ? juce::String() : combo->getItemText (i));
-        ctx.files.refreshNow();
-    };
-    return combo;
+    if (row < 0 || row >= (int) snap.size() || col != cOnSd) return {};
+    const auto sd = ctx.files.sdSummary (snap[(size_t) row].mac);
+    if (! sd.known) return {};
+    juce::String t = juce::String (sd.present) + " fichier(s) de la bibliothèque sur "_u8 + juce::String (sd.total)
+                     + " présents à la bonne taille ; le contenu est vérifié à la synchronisation."_u8;
+    if (sd.missingBytes > 0) t << "\nÀ envoyer : "_u8 << Format::bytes (sd.missingBytes)
+                               << (sd.freeMb >= 0 ? ", libre sur la SD : "_u8 + Format::megabytes (sd.freeMb) : juce::String()) << ".";
+    if (sd.others > 0) t << "\n" << sd.others << " autre(s) WAV sur la SD (autres sessions), conservés."_u8;
+    t << "\nDouble-clic : synchroniser cet oiseau."_u8;
+    return t;
 }
 
 void NodesView::cellClicked (int row, int, const juce::MouseEvent& e)

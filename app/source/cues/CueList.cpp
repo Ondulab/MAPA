@@ -56,7 +56,7 @@ void CueList::fire (int index)
                            : juce::String::fromUTF8 (", marqueur « ") + c.marker + juce::String::fromUTF8 (" » introuvable");
             break;
         }
-        default: break;
+        case Cue::Transport::None: break;
     }
     current = index;
     nodes.log ("GO : cue "_u8 + juce::String (index + 1) + " « "_u8 + c.name + " », fondu "_u8 + juce::String (c.fadeSec, 1) + " s" + action);
