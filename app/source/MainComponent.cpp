@@ -7,6 +7,7 @@
 #include "nodes/FxParameters.h"
 #include "MapaVersion.h"
 #include "ui/AboutDialog.h"
+#include "ui/UpdateDialog.h"
 
 extern "C" {
 #include "mapa_protocol.h"
@@ -66,7 +67,7 @@ MainComponent::MainComponent()
     addAndMakeVisible (header);
     header.setSessionName(currentSession.getFileNameWithoutExtension());
     header.onSessionMenu=[this](juce::Button& b){showSessionMenu(b);};header.onMidiMenu=[this](juce::Button& b){showMidiMenu(b);};
-    header.onHelpMenu=[this](juce::Button& b){showHelpMenu(b);};header.onAboutMenu=[this](juce::Button&){AboutDialog::show(this);};
+    header.onHelpMenu=[this](juce::Button& b){showHelpMenu(b);};header.onAboutMenu=[this](juce::Button&){AboutDialog::show(this,[this]{showUpdateDialog();});};
     addAndMakeVisible(master);
 
     auto* plan = new PlanView (ctx);
@@ -118,6 +119,9 @@ MainComponent::MainComponent()
             ctx.selectedMac = mac; // KEY1 sur la carte : la sélectionne dans l'app
     };
 
+    AppUpdater::getInstance()->addChangeListener (this);
+    AppUpdater::getInstance()->startupCheck(); // silencieuse, différée, jamais bloquante
+
     setWantsKeyboardFocus (true);
     setSize (1280, 820);
     startTimerHz (10);
@@ -125,6 +129,7 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    if (auto* up = AppUpdater::getInstanceWithoutCreating()) up->removeChangeListener (this);
     saveSession();
     nodes.stop();
     juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
@@ -487,11 +492,61 @@ void MainComponent::showHelpMenu (juce::Button& anchor)
     m.addItem (2, "Aide MIDI…"_u8);
     m.addSeparator();
     m.addItem (3, "Afficher le journal", true, showLog);
+    m.addSeparator();
+    m.addItem (4, updateMenuText());
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor), [safe = juce::Component::SafePointer<MainComponent> (this)] (int choice) {
         if (! safe) return;
         if (choice == 1) safe->showShortcutsHelp();
         if (choice == 2) safe->showMidiHelp();
         if (choice == 3) { safe->showLog = ! safe->showLog; safe->resized(); }
+        if (choice == 4) safe->showUpdateDialog();
+    });
+}
+
+juce::String MainComponent::updateMenuText() const
+{
+    auto* up = AppUpdater::getInstance();
+    switch (up->state())
+    {
+        case AppUpdater::State::updateAvailable: return "Mettre à jour vers la version "_u8 + up->latestVersion() + "…"_u8;
+        case AppUpdater::State::downloading:
+        case AppUpdater::State::installing: return "Mise à jour en cours…"_u8;
+        case AppUpdater::State::readyToRestart: return "Redémarrer pour terminer la mise à jour…"_u8;
+        case AppUpdater::State::idle:
+        case AppUpdater::State::checking:
+        case AppUpdater::State::upToDate:
+        case AppUpdater::State::failed: break;
+    }
+    return "Rechercher une mise à jour…"_u8;
+}
+
+void MainComponent::showUpdateDialog()
+{
+    UpdateDialog::show (this, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe) safe->restartForUpdate(); });
+}
+
+void MainComponent::restartForUpdate()
+{
+    if (nodes.isPlaying())
+    {
+        showInfo ("Lecture en cours", "MAPA Master ne redémarre jamais pendant une lecture. Arrêtez-la puis redémarrez ; "
+                                      "la nouvelle version est installée et servira aussi au prochain lancement."_u8);
+        return;
+    }
+    requestQuit ([safe = juce::Component::SafePointer<MainComponent> (this)] {
+        if (! safe) return;
+        if (! safe->saveSession())
+        {
+            safe->showInfo ("Session non enregistrée"_u8, "Redémarrage annulé : la session n’a pas pu être enregistrée. Vérifiez son dossier."_u8);
+            return;
+        }
+        if (! AppUpdater::getInstance()->launchRelauncher())
+        {
+            safe->showInfo ("Redémarrage impossible"_u8, AppUpdater::getInstance()->errorMessage());
+            return;
+        }
+        safe->nodes.log ("Mise à jour : redémarrage de MAPA Master"_u8);
+        juce::JUCEApplication::getInstance()->quit();
     });
 }
 
@@ -559,6 +614,18 @@ void MainComponent::requestQuit (std::function<void()> quit)
 
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (auto* up = AppUpdater::getInstanceWithoutCreating(); up != nullptr && source == up)
+    {
+        header.setUpdatePending (up->hasPending());
+        const auto s = up->state();
+        if (s != lastUpdateState)
+        {
+            if (s == AppUpdater::State::updateAvailable) nodes.log ("Mise à jour disponible : MAPA Master "_u8 + up->latestVersion() + " (menu Aide)"_u8);
+            if (s == AppUpdater::State::readyToRestart) nodes.log ("Mise à jour "_u8 + up->latestVersion() + " installée : redémarrer pour l’utiliser (menu Aide)"_u8);
+            lastUpdateState = s;
+        }
+        return;
+    }
     if (source == &spatial) { nodes.markDirty(); return; } // sources spatiales : session à enregistrer
     previewScoresDirty = true; // montage modifié : partitions de la pré-écoute à refaire
 }

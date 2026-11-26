@@ -14,6 +14,19 @@ hardware/   sauvegarde du firmware d'usine
 docs/       documentation HTML
 ```
 
+## Télécharger MAPA Master
+
+MAPA est gratuite et libre (GPL v3 ou ultérieure). Page publique : https://www.ondulab.com/mapa.html (macOS 12+, Apple Silicon). Le zip de la dernière release (`MAPA-X.Y.0-beta-macOS-arm64.zip`) contient l'app, avec le firmware des oiseaux intégré. Glisser « MAPA Master » dans Applications, puis `xattr -cr "/Applications/MAPA Master.app"` (signature ad hoc, pas de notarisation). macOS demande ensuite l'accès au *Réseau local*, à nouveau après chaque mise à jour.
+
+- **Construction et publication** (`.github/workflows/macos.yml`) : ESP-IDF v5.5.6 construit `firmware/node` depuis `sdkconfig.defaults`. L'app est ensuite compilée avec JUCE (FetchContent) et Rubber Band (lié statiquement), le firmware est copié dans `Contents/Resources/firmware` (`-DMAPA_FIRMWARE_DIR`), puis le bundle reçoit une signature ad hoc. Sur la branche de publication, la pré-version `vX.Y.0-beta.1` reçoit le zip, puis `latest-macos.json` (version x.y.z complète) en dernier. Même convention que Sp3ctra.
+- **Mise à jour intégrée** (`app/source/update/`) :
+  - vérification silencieuse au lancement ; pastille sur le bouton *Aide* et entrée « Rechercher une mise à jour… » dans le menu *Aide* et la boîte *À propos* ;
+  - téléchargement en arrière-plan, remplacement du bundle sur place, puis relance une fois la session enregistrée ;
+  - jamais de redémarrage pendant une lecture ;
+  - une copie translocalisée ou en lecture seule renvoie à la page de téléchargement.
+  - Tests : `MAPA_UPDATE_API_URL` désigne un faux GitHub (`tools/test_app_updater.py`, dans `run_file_sync_tests.sh`).
+- **Firmware intégré** : « Flasher par USB… » l'installe par défaut sur une carte vierge (« Choisir… » reste disponible pour un dossier build de développement, « Intégré » y revient). Dans l'onglet *Oiseaux*, « Mettre à jour le firmware » propose la version intégrée aux oiseaux plus anciens, en Wi-Fi, jamais pendant une lecture.
+
 ## Démarrage rapide
 
 ```bash
@@ -64,8 +77,8 @@ Envoyer un fichier sur un nœud sans retirer la carte : `python3 tools/mapa_cli.
 
 **Flasher et configurer par USB, sans réseau** (firmware 0.2.1 ou ultérieur pour la console) :
 
-1. Brancher l'oiseau avec un câble USB **de données**. Onglet *Nœuds* → **Flasher par USB…**, disponible même sans nœud en ligne. Choisir son port (AudioKit CP2102 : généralement `/dev/cu.usbserial-0001`) et fermer tout moniteur série ouvert dessus.
-2. **Carte vierge ou réinstallation** : la section *Firmware* lit `flasher_args.json` du dossier build d'ESP-IDF (`firmware/node/build` après `./scripts/flash_node.sh build`, proposé automatiquement, sinon « Choisir… ») : bootloader, table de partitions, données OTA et `mapa_node.bin`. **Installer le firmware** passe la carte en mode téléchargement par DTR/RTS, écrit les quatre images via le bootloader ROM de l'ESP32 (protocole esptool sans stub, compression zlib, repli sans compression si la ROM refuse) et fait vérifier chaque image par MD5, puis redémarre l'oiseau et relit sa configuration. Ni ESP-IDF ni esptool ne sont nécessaires sur le Mac, seulement le dossier build. 230400 bauds par défaut (maximum mesuré à travers un dock Thunderbolt) ; 921600 possible sur un port USB direct. La carte SD et le réseau mémorisé en NVS sont conservés. Si la carte ne répond pas : maintenir BOOT, appuyer sur EN (RST), relâcher BOOT, puis réessayer.
+1. Brancher l'oiseau avec un câble USB **de données**. Onglet *Oiseaux* → **Flasher par USB…**, disponible même sans nœud en ligne. Choisir son port (AudioKit CP2102 : généralement `/dev/cu.usbserial-0001`) et fermer tout moniteur série ouvert dessus.
+2. **Carte vierge ou réinstallation** : la section *Firmware* utilise le firmware intégré à l'app diffusée. Pour un développeur, elle lit sinon `flasher_args.json` du dossier build d'ESP-IDF (`firmware/node/build` après `./scripts/flash_node.sh build`, proposé automatiquement, sinon « Choisir… ») : bootloader, table de partitions, données OTA et `mapa_node.bin`. **Installer le firmware** passe la carte en mode téléchargement par DTR/RTS, écrit les quatre images via le bootloader ROM de l'ESP32 (protocole esptool sans stub, compression zlib, repli sans compression si la ROM refuse) et fait vérifier chaque image par MD5, puis redémarre l'oiseau et relit sa configuration. Ni ESP-IDF ni esptool ne sont nécessaires sur le Mac, seulement le dossier build. 230400 bauds par défaut (maximum mesuré à travers un dock Thunderbolt) ; 921600 possible sur un port USB direct. La carte SD et le réseau mémorisé en NVS sont conservés. Si la carte ne répond pas : maintenir BOOT, appuyer sur EN (RST), relâcher BOOT, puis réessayer.
 3. **Lire le nœud** : le nom, la MAC, la version, le SSID mémorisé et l'IP permettent de vérifier la carte.
 4. Saisir le réseau **2,4 GHz** et son mot de passe, ou le choisir dans **Réseaux connus** (réseaux déjà affectés depuis cette fenêtre), puis **Enregistrer et redémarrer**. Pour un réseau ouvert, cocher explicitement « Réseau ouvert ». Le mot de passe existant n'est jamais relu ni affiché.
 

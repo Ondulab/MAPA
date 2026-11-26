@@ -113,7 +113,8 @@ public:
     /** "" si l'image est utilisable, sinon la raison. */
     static juce::String checkFirmwareImage (const juce::File& bin);
     /** Lance la mise à jour sur tous les nœuds réels en ligne. Retourne le nombre de nœuds visés. */
-    int updateFirmware (const juce::File& bin);
+    /** only : adresses MAC visées (vide : tous les oiseaux en ligne). Refusé pendant une lecture. */
+    int updateFirmware (const juce::File& bin, const juce::StringArray& only = {});
     Transfer otaTransfer (const juce::String& mac) const;
 
 private:

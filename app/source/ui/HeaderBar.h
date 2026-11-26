@@ -13,6 +13,7 @@ class HeaderBar : public juce::Component, private juce::Timer
 public:
     explicit HeaderBar (AppContext&);
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void setSessionName (const juce::String& name);
     /** Heure du dernier enregistrement, montrée dans l'infobulle du bouton Session. */
@@ -21,6 +22,8 @@ public:
     void setBanner (const juce::String& text, juce::Colour colour);
     /** Pause d'urgence au clavier (Échap) : le bouton clignote 300 ms pour que la cause soit visible. */
     void flashStop();
+    /** Pastille sur le bouton Aide : une mise à jour de l'app est disponible ou attend un redémarrage. */
+    void setUpdatePending (bool pending);
     std::function<void()> onPlay, onStop, onPause, onRewind;
     /** Bouton « Prêt à jouer · n/m » : ouvre le panneau (ancré sous le bouton). */
     std::function<void (juce::Button&)> onReadiness;
@@ -40,7 +43,7 @@ private:
     juce::TextButton sessionButton { "Session" }, midiButton { "MIDI" }, helpButton { "Aide" }, aboutButton { "À propos"_u8 };
     juce::String clockText, statusText, sessionName, savedText, banner;
     juce::Colour bannerColour;
-    bool midiActive = false, statusHot = false;
+    bool midiActive = false, statusHot = false, updatePending = false;
     double stopFlashUntilMs = 0;
     juce::Rectangle<int> logoArea, versionArea, clockArea, transportArea, statusArea, dotArea;
 };

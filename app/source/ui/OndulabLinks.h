@@ -14,6 +14,9 @@ constexpr const char* kSourceUrl  = "https://github.com/Ondulab/MAPA";
 constexpr const char* kIssuesUrl  = "https://github.com/Ondulab/MAPA/issues";
 constexpr const char* kLicenseUrl = "https://www.gnu.org/licenses/gpl-3.0.html";
 constexpr const char* kNoticesUrl = "https://github.com/Ondulab/MAPA/blob/master/THIRD-PARTY-NOTICES.md";
+/** Page publique de téléchargement (installation, premier oiseau) ; repli de la mise à jour intégrée. */
+constexpr const char* kDownloadsUrl = "https://www.ondulab.com/mapa.html";
+constexpr const char* kReleasesUrl  = "https://github.com/Ondulab/MAPA/releases";
 
 /** Courriel de contact ; la version dans le sujet identifie la build d'un coup d'œil. */
 inline juce::String contactUrl()

@@ -43,6 +43,10 @@ private:
     void addFiles (const juce::Array<juce::File>&);
     void chooseFiles();
     void chooseFirmware();
+    void chooseFirmwareFile();
+    void sendFirmware (const juce::File& bin, const juce::StringArray& macs, const juce::String& what);
+    /** Oiseaux en ligne dont le firmware est plus ancien que celui intégré à l'app. */
+    juce::StringArray olderBirds() const;
     void configureWifi();
     void flashUsb();
 
@@ -61,5 +65,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<juce::DialogWindow> usbDialog;
     std::vector<NodeInfo> snap;
+    juce::File embeddedBin;      // image d'application intégrée à l'app (OTA Wi-Fi), File() sinon
+    juce::String embeddedFw;     // sa version x.y.z
     bool dragOver = false;
 };

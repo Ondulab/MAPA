@@ -21,6 +21,8 @@ private:
     void refreshPorts();
     void chooseBuildDir();
     bool loadBuildDir (const juce::File&, juce::String& error);
+    /** Firmware intégré à l'app (défaut) ; le dossier build choisi par « Choisir… » reste un réglage développeur. */
+    bool loadEmbedded (juce::String& error);
     void confirmFlash();
     void start (Job);
     void run() override;
@@ -49,7 +51,7 @@ private:
                 ssidLabel, passwordLabel, result;
     juce::ComboBox ports, bauds, knownNetworks;
     juce::TextEditor ssid, password;
-    juce::TextButton refresh, chooseButton, flashButton, cancelButton, read, apply, closeButton;
+    juce::TextButton refresh, chooseButton, embeddedButton, flashButton, cancelButton, read, apply, closeButton;
     juce::ToggleButton openNetwork;
     juce::ProgressBar progress { progressValue };
     std::unique_ptr<juce::FileChooser> chooser;

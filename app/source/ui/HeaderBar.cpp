@@ -66,6 +66,25 @@ void HeaderBar::flashStop()
     pauseButton.setColour (juce::TextButton::buttonColourId, kAmber.withAlpha (.6f));
 }
 
+void HeaderBar::setUpdatePending (bool pending)
+{
+    if (updatePending == pending) return;
+    updatePending = pending;
+    helpButton.setTooltip (pending ? "Mise à jour de MAPA Master disponible : menu Aide"_u8 : juce::String());
+    repaint();
+}
+
+void HeaderBar::paintOverChildren (juce::Graphics& g)
+{
+    if (! updatePending) return;
+    const auto b = helpButton.getBounds().toFloat();
+    const auto dot = juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ b.getRight() - 3.0f, b.getY() + 3.0f });
+    g.setColour (kPanel);
+    g.fillEllipse (dot.expanded (1.5f));
+    g.setColour (kHandle);
+    g.fillEllipse (dot);
+}
+
 void HeaderBar::timerCallback()
 {
     const auto snap = ctx.nodes.snapshot();

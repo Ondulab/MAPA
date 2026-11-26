@@ -512,11 +512,16 @@ juce::String FileSyncService::checkFirmwareImage (const juce::File& bin)
     return {};
 }
 
-int FileSyncService::updateFirmware (const juce::File& bin)
+int FileSyncService::updateFirmware (const juce::File& bin, const juce::StringArray& only)
 {
     if (const auto err = checkFirmwareImage (bin); err.isNotEmpty())
     {
         nodes.log ("Firmware : "_u8 + err);
+        return 0;
+    }
+    if (nodes.isPlaying())
+    {
+        nodes.log ("Firmware : lecture en cours, mise à jour refusée (arrêtez la lecture d’abord)"_u8);
         return 0;
     }
     if (cancelFlag && isBusy()) return 0;
@@ -525,6 +530,8 @@ int FileSyncService::updateFirmware (const juce::File& bin)
     for (auto& node : nodes.snapshot())
     {
         if (! node.isOnline (nowMs(), nodes.timeoutMs()) || node.ip.isEmpty() || node.ip == "127.0.0.1")
+            continue;
+        if (! only.isEmpty() && ! only.contains (node.mac))
             continue;
         {
             const juce::ScopedLock sl (lock);

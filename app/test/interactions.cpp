@@ -18,6 +18,8 @@
 #include "audio/PitchRender.h"
 #include "spatial/SpatialRender.h"
 #include "stream/StreamSender.h"
+#include "update/AppUpdater.h"
+#include "update/UpdateLogic.h"
 #include "stream_rx.h"
 #include "mapa_osc.h"
 #include "mapa_protocol.h"
@@ -120,6 +122,65 @@ static void testGainStaging()
 // annonce son port, attend deux oiseaux v2 puis joue lecture / pause / déplacement / arrêt.
 // les répétitions du transport passent par un juce::Timer : la boucle de messages doit tourner
 static void pump(int ms){juce::MessageManager::getInstance()->runDispatchLoopUntil(ms);}
+
+// Mise à jour intégrée, partie sans réseau : versions, choix de la release, ordre des assets.
+static void testUpdateLogic()
+{
+    int v[3];
+    require(UpdateLogic::parseVersion("0.3.12",v)&&v[0]==0&&v[1]==3&&v[2]==12,"version x.y.z parsed");
+    for(const char* bad:{"0.3","v0.3.1","0.3.1-beta","0..1","a.b.c","1.2.3.4",""," "})
+        require(!UpdateLogic::parseVersion(bad,v),"malformed versions rejected");
+    require(UpdateLogic::isNewer("0.3.10","0.3.9"),"numeric, not lexical, comparison");
+    require(UpdateLogic::isNewer("1.0.0","0.9.99"),"major wins");
+    require(!UpdateLogic::isNewer("0.3.9","0.3.9"),"same version is not newer");
+    require(!UpdateLogic::isNewer("0.3.8","0.3.9"),"older is not newer");
+    require(!UpdateLogic::isNewer("garbage","0.3.9")&&!UpdateLogic::isNewer("0.4.0",""),"unreadable never newer");
+    require(UpdateLogic::leadingVersion("0.3.1 · Nov 26")=="0.3.1"&&UpdateLogic::leadingVersion("mapa_node 0.2.5")=="0.2.5","firmware version extracted");
+    require(UpdateLogic::leadingVersion("?").isEmpty(),"no firmware version");
+    const auto releases=juce::JSON::parse(R"([
+        {"tag_name":"v0.4.0-beta.1","draft":true,"assets":[{"name":"latest-macos.json","browser_download_url":"draft"}]},
+        {"tag_name":"v0.3.0-beta.1","assets":[{"name":"latest-macos.json","browser_download_url":"m03"},{"name":"MAPA-0.3.0-beta-macOS-arm64.zip","browser_download_url":"z03"}]},
+        {"tag_name":"v0.10.0-beta.1","assets":[{"name":"MAPA-0.10.0-beta-macOS-arm64.zip","browser_download_url":"z10"}]},
+        {"tag_name":"v0.2.0-beta.1","assets":[{"name":"latest-macos.json","browser_download_url":"m02"}]},
+        {"tag_name":"nightly","assets":[{"name":"latest-macos.json","browser_download_url":"n"}]}])");
+    const auto r=UpdateLogic::pickRelease(releases);
+    require(r.found()&&r.manifestUrl=="m03"&&r.tag=="v0.3.0-beta.1","highest tag with a manifest, drafts skipped");
+    require(UpdateLogic::assetUrl(r.assets,"MAPA-0.3.0-beta-macOS-arm64.zip")=="z03","zip resolved in the same release");
+    require(!UpdateLogic::pickRelease(juce::JSON::parse("{}")).found(),"non-array answer");
+    require(!UpdateLogic::canSelfInstall(juce::File("/private/var/folders/x/AppTranslocation/ABC/d/MAPA Master.app")),"translocated app refused");
+    require(!UpdateLogic::canSelfInstall(juce::File("/usr/bin/true")),"non-bundle refused");
+}
+
+// Mise à jour de bout en bout contre un faux GitHub local (tools/test_app_updater.py) :
+// --updater VERSION_COURANTE APP_CIBLE DOSSIER_TRAVAIL ATTENDU (available|uptodate|failed) [install]
+static int updaterProbe(int argc,char** argv)
+{
+    if(argc<6)return 2;
+    auto* up=AppUpdater::getInstance();
+    up->setForTesting(argv[2],juce::File(argv[3]),juce::File(argv[4]));
+    const juce::String expect(argv[5]);
+    const bool install=argc>6&&juce::String(argv[6])=="install";
+    auto waitFor=[up](std::initializer_list<AppUpdater::State> done,int ms){
+        const auto end=juce::Time::getMillisecondCounter()+(juce::uint32)ms;
+        while(juce::Time::getMillisecondCounter()<end){
+            const auto s=up->state();
+            for(auto d:done)if(s==d)return true;
+            juce::Thread::sleep(20);
+        }
+        return false;
+    };
+    up->check();
+    using S=AppUpdater::State;
+    if(!waitFor({S::updateAvailable,S::upToDate,S::failed},20000)){std::cout<<"TIMEOUT check"<<std::endl;return 1;}
+    const auto s=up->state();
+    std::cout<<"STATE "<<(s==S::updateAvailable?"available":s==S::upToDate?"uptodate":"failed")<<" "<<up->latestVersion()<<" "<<up->errorMessage()<<std::endl;
+    if((expect=="available")!=(s==S::updateAvailable)||(expect=="uptodate")!=(s==S::upToDate)||(expect=="failed")!=(s==S::failed))return 1;
+    if(!install)return 0;
+    up->downloadAndInstall();
+    if(!waitFor({S::readyToRestart,S::failed},60000)){std::cout<<"TIMEOUT install"<<std::endl;return 1;}
+    std::cout<<"INSTALL "<<(up->state()==S::readyToRestart?"ok":"failed")<<" "<<up->errorMessage()<<" "<<up->progressText()<<std::endl;
+    return up->state()==S::readyToRestart?0:1;
+}
 
 static int transportV2Probe()
 {
@@ -575,6 +636,8 @@ int main(int argc,char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     if(argc>1&&juce::String(argv[1])=="--transport-v2")return transportV2Probe();
+    if(argc>1&&juce::String(argv[1])=="--updater")return updaterProbe(argc,argv);
+    testUpdateLogic();
     testStopReconciliation();
     testGainStaging();
     testRehearsalLoop();

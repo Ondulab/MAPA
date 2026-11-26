@@ -78,6 +78,7 @@ bool FirmwareBundle::load (const juce::File& dir, FirmwareBundle& out, juce::Str
         if (image.data.size() > 0x90 && image.data[0] == 0xE9 && le32 (&image.data[0x20]) == kAppDescMagic)
         {
             bundle.version = (fixedString (image.data, 0x50, 32) + " " + fixedString (image.data, 0x30, 32)).trim();
+            bundle.built = (fixedString (image.data, 0x80, 16) + " " + fixedString (image.data, 0x70, 16)).trim();
             bundle.appFile = file;
         }
         bundle.totalBytes += (juce::int64) raw.getSize();
@@ -89,12 +90,44 @@ bool FirmwareBundle::load (const juce::File& dir, FirmwareBundle& out, juce::Str
     return true;
 }
 
+juce::File FirmwareBundle::embeddedAppImage()
+{
+    const auto dir = embeddedDir();
+    const auto args = dir.getChildFile ("flasher_args.json");
+    if (! args.existsAsFile()) return {};
+    const auto rel = juce::JSON::parse (args).getProperty ("app", juce::var()).getProperty ("file", juce::var()).toString();
+    const auto bin = rel.isNotEmpty() ? dir.getChildFile (rel) : juce::File();
+    return bin.existsAsFile() ? bin : juce::File();
+}
+
+juce::String FirmwareBundle::readAppVersion (const juce::File& appBin)
+{
+    juce::FileInputStream in (appBin);
+    if (! in.openedOk()) return {};
+    std::vector<uint8_t> head (0x90);
+    if (in.read (head.data(), (int) head.size()) != (int) head.size() || head[0] != 0xE9 || le32 (&head[0x20]) != kAppDescMagic) return {};
+    FirmwareBundle b;
+    b.version = fixedString (head, 0x30, 32);
+    return b.appVersion();
+}
+
+juce::String FirmwareBundle::appVersion() const
+{
+    for (const auto& token : juce::StringArray::fromTokens (version, " ", {}))
+    {
+        const auto parts = juce::StringArray::fromTokens (token, ".", {});
+        if (parts.size() == 3 && token.containsOnly ("0123456789.")) return token;
+    }
+    return {};
+}
+
 juce::String FirmwareBundle::summary() const
 {
     juce::StringArray names;
     for (auto& image : images) names.add (juce::String (image.name) + " @ 0x" + juce::String::toHexString ((int) image.offset));
     return version + " · "
-           + (appFile.existsAsFile() ? "compilé le "_u8 + appFile.getLastModificationTime().formatted ("%d/%m/%Y %H:%M") + " · " : juce::String())
+           + (built.isNotEmpty() ? "compilé le "_u8 + built + " · "
+              : appFile.existsAsFile() ? "compilé le "_u8 + appFile.getLastModificationTime().formatted ("%d/%m/%Y %H:%M") + " · " : juce::String())
            + juce::String (images.size()) + (images.size() > 1 ? " images · " : " image · ") + juce::String ((double) totalBytes / 1.0e6, 2) + " Mo · flash " + sizeText + "\n"
            + names.joinIntoString (", ");
 }

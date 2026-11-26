@@ -120,6 +120,14 @@ public:
     /** Paragraphe titré (boîtes d'aide) : titre en gras, corps en texte atténué. */
     void addParagraph (const juce::String& heading, const juce::String& body) { paragraphs.push_back ({ heading, body, {} }); }
 
+    /** Contenu vivant (état qui change pendant que la boîte est ouverte, ex. mise à jour), sous les paragraphes,
+     *  sur toute la largeur intérieure. La boîte en devient propriétaire ; un clic hors du panneau ne la ferme plus. */
+    void addContent (std::unique_ptr<juce::Component> c, int height)
+    {
+        addAndMakeVisible (*c);
+        contents.push_back ({ std::move (c), height });
+    }
+
     juce::String textEditorContents (const juce::String& name) const
     {
         for (auto& f : fields) if (f->name == name && f->editor != nullptr) return f->editor->getText();
@@ -183,7 +191,7 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (! panelBounds.contains (e.getPosition()) && fields.empty()) finish (cancelResult);
+        if (! panelBounds.contains (e.getPosition()) && fields.empty() && contents.empty()) finish (cancelResult);
     }
 
     bool keyPressed (const juce::KeyPress& k) override
@@ -233,6 +241,7 @@ private:
         const int messageH = message.isNotEmpty() ? (int) std::ceil (messageLayout().getHeight()) + 12 : 0;
         h += 6 + messageH;
         for (auto& p : paragraphs) h += kParagraphTitleH + (int) std::ceil (layoutFor (p.body).getHeight()) + 12;
+        for (auto& c : contents) h += c.height + kGap;
         for (auto& f : fields) { juce::ignoreUnused (f); h += 18 + kControlH + kGap; }
         if (! fields.empty()) h += 4;
         h += links.size() * 24;
@@ -249,6 +258,7 @@ private:
         r.removeFromTop (6);
         messageArea = r.removeFromTop (messageH);
         for (auto& p : paragraphs) { p.area = r.removeFromTop (kParagraphTitleH + (int) std::ceil (layoutFor (p.body).getHeight())); r.removeFromTop (12); }
+        for (auto& c : contents) { c.component->setBounds (r.removeFromTop (c.height)); r.removeFromTop (kGap); }
         for (auto& f : fields)
         {
             f->labelArea = r.removeFromTop (18);
@@ -286,10 +296,12 @@ private:
     }
 
     struct Paragraph { juce::String heading, body; juce::Rectangle<int> area; };
+    struct Content { std::unique_ptr<juce::Component> component; int height = 0; };
     static constexpr int kPadding = 20, kParagraphTitleH = 20;
     juce::Component* host = nullptr;
     juce::String title, message;
     std::vector<Paragraph> paragraphs;
+    std::vector<Content> contents;
     int width = 0;
     std::vector<std::unique_ptr<Field>> fields;
     juce::OwnedArray<juce::HyperlinkButton> links;

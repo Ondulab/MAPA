@@ -17,6 +17,7 @@
 #include "montage/Montage.h"
 #include "spatial/Spatial.h"
 #include "stream/StreamSender.h"
+#include "update/AppUpdater.h"
 #include "ui/MasterStrip.h"
 #include "midi/MidiScope.h"
 
@@ -44,6 +45,10 @@ private:
     void chooseSession (bool saveAs, bool createNew = false);
     void showMidiMenu (juce::Button& anchor);
     void showHelpMenu (juce::Button& anchor);
+    /** Mise à jour de l'app : boîte, libellé du menu selon l'état, redémarrage sûr (jamais pendant une lecture). */
+    void showUpdateDialog();
+    juce::String updateMenuText() const;
+    void restartForUpdate();
     void showShortcutsHelp();
     void showMidiHelp();
     void showInfo (const juce::String&, const juce::String&);
@@ -93,6 +98,7 @@ private:
     juce::File currentSession;
     bool showLog = false; // journal replié par défaut : une ligne, clic pour ouvrir
     bool saveFailed = false;
+    AppUpdater::State lastUpdateState = AppUpdater::State::idle;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

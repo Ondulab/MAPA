@@ -38,7 +38,9 @@ UsbPanel::UsbPanel (const juce::File& defaultBuildDir) : juce::Thread ("MAPA USB
     openNetwork.setButtonText ("Réseau ouvert (sans mot de passe)"_u8);
     refresh.setButtonText ("Actualiser");
     chooseButton.setButtonText ("Choisir…"_u8);
-    chooseButton.setTooltip ("Dossier de compilation du firmware (contient flasher_args.json)"_u8);
+    chooseButton.setTooltip ("Développeurs : dossier de compilation du firmware (contient flasher_args.json)"_u8);
+    embeddedButton.setButtonText ("Intégré"_u8);
+    embeddedButton.setTooltip ("Revenir au firmware intégré à MAPA Master"_u8);
     flashButton.setButtonText ("Installer le firmware");
     cancelButton.setButtonText ("Annuler");
     read.setButtonText ("Lire l’oiseau"_u8);
@@ -58,6 +60,7 @@ UsbPanel::UsbPanel (const juce::File& defaultBuildDir) : juce::Thread ("MAPA USB
              &passwordLabel, &result, &ports, &bauds, &knownNetworks, &ssid, &password, &refresh, &chooseButton,
              &flashButton, &cancelButton, &read, &apply, &closeButton, &openNetwork, &progress })
         addAndMakeVisible (c);
+    addChildComponent (embeddedButton);
     ports.setTextWhenNothingSelected ("Choisir le port de l'oiseau…"_u8);
     ports.onChange = [this] {
         connected = false;
@@ -69,6 +72,16 @@ UsbPanel::UsbPanel (const juce::File& defaultBuildDir) : juce::Thread ("MAPA USB
     };
     refresh.onClick = [this] { refreshPorts(); };
     chooseButton.onClick = [this] { chooseBuildDir(); };
+    embeddedButton.onClick = [this] {
+        juce::String error;
+        if (busy) return;
+        if (loadEmbedded (error))
+        {
+            sessionPrefs().removeValue (kPrefBuildDir);
+            status ("Firmware intégré prêt. Choisissez le port de l'oiseau puis « Installer le firmware »."_u8);
+        }
+        else status (error, true);
+    };
     flashButton.onClick = [this] { confirmFlash(); };
     cancelButton.onClick = [this] { signalThreadShouldExit(); cancelButton.setEnabled (false); };
     read.onClick = [this] { start (Job::read); };
@@ -87,9 +100,11 @@ UsbPanel::UsbPanel (const juce::File& defaultBuildDir) : juce::Thread ("MAPA USB
     };
     setSize (740, 660);
 
+    // Ordre : dossier build choisi par un développeur (mémorisé), firmware intégré à l'app, build du dépôt.
     juce::String error;
-    const juce::File remembered (sessionPrefs().getValue (kPrefBuildDir));
-    if (! (remembered.isDirectory() && loadBuildDir (remembered, error)) && ! loadBuildDir (defaultBuildDir, error))
+    const auto rememberedPath = sessionPrefs().getValue (kPrefBuildDir);
+    const juce::File remembered (juce::File::isAbsolutePath (rememberedPath) ? juce::File (rememberedPath) : juce::File());
+    if (! (remembered.isDirectory() && loadBuildDir (remembered, error)) && ! loadEmbedded (error) && ! loadBuildDir (defaultBuildDir, error))
     {
         buildPath.setText ("Aucun dossier build : cliquez sur « Choisir… »"_u8, juce::dontSendNotification);
         firmwareInfo.setText (error, juce::dontSendNotification);
@@ -126,6 +141,7 @@ void UsbPanel::resized()
     r.removeFromTop (8);
     row = r.removeFromTop (28);
     chooseButton.setBounds (row.removeFromRight (100)); row.removeFromRight (8);
+    if (embeddedButton.isVisible()) { embeddedButton.setBounds (row.removeFromRight (90)); row.removeFromRight (8); }
     buildPath.setBounds (row);
     firmwareInfo.setBounds (r.removeFromTop (40));
     row = r.removeFromTop (30);
@@ -174,6 +190,7 @@ void UsbPanel::setBusy (bool b)
     refresh.setEnabled (! busy);
     ports.setEnabled (! busy);
     chooseButton.setEnabled (! busy);
+    embeddedButton.setEnabled (! busy);
     bauds.setEnabled (! busy);
     flashButton.setEnabled (! busy && portChosen && ! images.empty());
     cancelButton.setVisible (busy && job == Job::flash);
@@ -264,10 +281,25 @@ bool UsbPanel::loadBuildDir (const juce::File& dir, juce::String& error)
     flashSize = bundle.flashSize;
     buildDir = dir;
     firmwareVersion = bundle.version;
-    buildPath.setText (dir.getFullPathName(), juce::dontSendNotification);
+    const bool embedded = dir == FirmwareBundle::embeddedDir();
+    buildPath.setText (embedded ? "Firmware intégré à MAPA Master"_u8 : dir.getFullPathName(), juce::dontSendNotification);
+    buildPath.setColour (juce::Label::textColourId, embedded ? MapaTheme::kText : MapaTheme::kTextMuted);
     firmwareInfo.setText (bundle.summary(), juce::dontSendNotification);
+    embeddedButton.setVisible (! embedded && FirmwareBundle::embeddedDir().getChildFile ("flasher_args.json").existsAsFile());
+    resized();
     setBusy (false);
     return true;
+}
+
+bool UsbPanel::loadEmbedded (juce::String& error)
+{
+    const auto dir = FirmwareBundle::embeddedDir();
+    if (! dir.getChildFile ("flasher_args.json").existsAsFile())
+    {
+        error = "Pas de firmware intégré dans cette copie de MAPA Master : choisissez un dossier build."_u8;
+        return false;
+    }
+    return loadBuildDir (dir, error);
 }
 
 void UsbPanel::confirmFlash()

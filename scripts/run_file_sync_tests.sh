@@ -23,4 +23,5 @@ python3 -I "$ROOT/tools/test_file_sync.py" "$ROOT/app/build-file-tests/MapaFileS
 python3 -I "$ROOT/tools/test_fx_simulator.py"
 python3 -I "$ROOT/tools/test_transport_simulator.py"
 python3 -I "$ROOT/tools/test_sim_v2.py" | grep -v "^\[sim"
+python3 -I "$ROOT/tools/test_app_updater.py" "$ROOT/app/build-file-tests/MapaInteractionProbe_artefacts/Debug/MapaInteractionProbe"
 python3 -I "$ROOT/tools/test_app_transport.py" "$ROOT/app/build-file-tests/MapaInteractionProbe_artefacts/Debug/MapaInteractionProbe" | grep -v "^\[sim"

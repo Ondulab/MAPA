@@ -8,6 +8,8 @@
 #include "ui/MapaTheme.h"
 #include "ui/NodeMenu.h"
 #include "ui/UsbPanel.h"
+#include "nodes/FirmwareBundle.h"
+#include "update/UpdateLogic.h"
 
 using namespace MapaTheme;
 using FS = FileSyncService;
@@ -168,8 +170,11 @@ NodesView::NodesView (AppContext& c) : ctx (c)
     forgetButton.onClick = [this] { if (auto n = selected()) NodeMenu::handle (ctx, *n, NodeMenu::kForget, this); };
     identifyButton.setTooltip ("LED et arpège sur l’oiseau sélectionné"_u8);
     firmwareButton.setButtonText ("Mettre à jour le firmware…"_u8);
-    firmwareButton.setTooltip ("Envoie un firmware à tous les oiseaux en ligne, qui redémarrent ensuite"_u8);
+    firmwareButton.setTooltip ("Firmware intégré à l’app ou fichier .bin, envoyé en Wi-Fi ; les oiseaux redémarrent"_u8);
     firmwareButton.onClick = [this] { chooseFirmware(); };
+    embeddedBin = FirmwareBundle::embeddedAppImage();
+    embeddedFw = FirmwareBundle::readAppVersion (embeddedBin);
+    if (embeddedFw.isEmpty()) embeddedBin = juce::File();
     wifiButton.setButtonText ("Réseau Wi-Fi…"_u8);
     wifiButton.setTooltip ("Change le réseau Wi-Fi d’un oiseau ou de tous les oiseaux en ligne"_u8);
     wifiButton.onClick = [this] { configureWifi(); };
@@ -236,6 +241,17 @@ void NodesView::timerCallback()
     const bool any = selected().has_value();
     for (auto* b : { &identifyButton, &renameButton, &forgetButton }) b->setEnabled (any);
     cancelButton.setEnabled (ctx.files.isBusy());
+    {
+        const int older = olderBirds().size();
+        const auto text = older > 0 ? "Mettre à jour le firmware ("_u8 + juce::String (older) + ")…"_u8 : "Mettre à jour le firmware…"_u8;
+        if (firmwareButton.getButtonText() != text)
+        {
+            firmwareButton.setButtonText (text);
+            if (older > 0) firmwareButton.setColour (juce::TextButton::buttonColourId, kAmber.withAlpha (.25f));
+            else firmwareButton.removeColour (juce::TextButton::buttonColourId);
+            resized();
+        }
+    }
     table.repaint();
     libTable.repaint();
 }
@@ -318,7 +334,12 @@ void NodesView::paintCell (juce::Graphics& g, int row, int col, int w, int h, bo
             else if (t.state == TS::Running) { s = "mise à jour "_u8 + juce::String (t.total > 0 ? (int) (100 * t.sent / t.total) : 0) + " %"; c = kCyan; }
             else if (t.state == TS::Failed && sinceEnd < 60000) { s = "échec : "_u8 + t.message; c = kRed; }
             else if (t.state == TS::Done && sinceEnd < 20000) { s = "redémarrage…"_u8; c = kGreen; }
-            else s = n.fw;
+            else
+            {
+                s = n.fw;
+                const auto v = UpdateLogic::leadingVersion (n.fw);
+                if (embeddedFw.isNotEmpty() && UpdateLogic::isNewer (embeddedFw, v)) { s = n.fw + " → "_u8 + embeddedFw + " disponible"; c = kAmber; }
+            }
             break;
         }
         case cState:
@@ -555,7 +576,58 @@ void NodesView::flashUsb()
     }), false);
 }
 
+juce::StringArray NodesView::olderBirds() const
+{
+    juce::StringArray macs;
+    if (embeddedFw.isEmpty()) return macs;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    for (const auto& n : snap)
+        if (n.isOnline (now, ctx.nodes.timeoutMs()) && ! n.isVirtual() && UpdateLogic::isNewer (embeddedFw, UpdateLogic::leadingVersion (n.fw)))
+            macs.add (n.mac);
+    return macs;
+}
+
+void NodesView::sendFirmware (const juce::File& bin, const juce::StringArray& macs, const juce::String& what)
+{
+    if (ctx.nodes.isPlaying())
+    {
+        MapaDialog::info (this, "Lecture en cours", "Arrêtez la lecture avant de mettre à jour le firmware : chaque oiseau redémarre."_u8);
+        return;
+    }
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    juce::StringArray names;
+    for (const auto& n : snap)
+        if (n.isOnline (now, ctx.nodes.timeoutMs()) && (macs.isEmpty() || macs.contains (n.mac))) names.add (n.displayName());
+    if (names.isEmpty()) { MapaDialog::info (this, "Mettre à jour le firmware"_u8, "Aucun oiseau en ligne à mettre à jour."_u8); return; }
+    MapaDialog::confirm (this, "Mettre à jour le firmware"_u8,
+                         what + "\n\nEnvoyer à "_u8 + names.joinIntoString (", ") + " ? "
+                             + "Chaque oiseau redémarre ; ne le débranchez pas pendant l’envoi. Rien n’est envoyé pendant une lecture."_u8,
+                         "Mettre à jour"_u8, [this, bin, macs] (bool ok) { if (ok) ctx.files.updateFirmware (bin, macs); });
+}
+
 void NodesView::chooseFirmware()
+{
+    if (embeddedBin == juce::File()) { chooseFirmwareFile(); return; }
+    const auto older = olderBirds();
+    juce::PopupMenu m;
+    m.addSectionHeader ("Firmware intégré à MAPA Master : "_u8 + embeddedFw);
+    m.addItem (1, older.isEmpty() ? "Aucun oiseau en ligne plus ancien"_u8
+                                  : "Mettre à jour les oiseaux plus anciens ("_u8 + juce::String (older.size()) + ")…"_u8,
+               ! older.isEmpty());
+    m.addItem (2, "Réinstaller sur tous les oiseaux en ligne…"_u8);
+    m.addSeparator();
+    m.addItem (3, "Choisir un fichier .bin…"_u8);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&firmwareButton),
+                     [safe = juce::Component::SafePointer<NodesView> (this), older] (int choice) {
+                         if (! safe) return;
+                         const auto what = "Firmware intégré "_u8 + safe->embeddedFw;
+                         if (choice == 1) safe->sendFirmware (safe->embeddedBin, older, what);
+                         if (choice == 2) safe->sendFirmware (safe->embeddedBin, {}, what);
+                         if (choice == 3) safe->chooseFirmwareFile();
+                     });
+}
+
+void NodesView::chooseFirmwareFile()
 {
     const auto buildDir = repoBuildDir();
     chooser = std::make_unique<juce::FileChooser> ("Firmware MAPA (.bin)",

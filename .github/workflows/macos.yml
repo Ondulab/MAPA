@@ -1,0 +1,146 @@
+# MAPA Master pour macOS (arm64, macOS 12+), avec le firmware des oiseaux intégré.
+#
+# Calqué sur Sp3ctra_VST/.github/workflows/macos.yml. Signature ad hoc seulement : l'identité « Sp3ctra Dev »
+# et signing/ ne vont jamais dans le CI ni dans le dépôt (Gatekeeper : xattr -cr, voir la page de téléchargement).
+#
+# 1. firmware : ESP-IDF v5.5.6 (image Docker officielle) construit firmware/node depuis sdkconfig.defaults.
+# 2. app : JUCE par FetchContent, Rubber Band lié statiquement (brew), firmware copié dans
+#    « MAPA Master.app/Contents/Resources/firmware » (-DMAPA_FIRMWARE_DIR), puis signature ad hoc.
+# 3. publication (branche PUBLISH_BRANCH seulement) : release vX.Y.0-beta.1 en pré-version, assets écrasés à
+#    chaque build vert ; latest-macos.json envoyé en dernier (lu par AppUpdater, app/source/update/).
+name: macOS build
+
+on:
+  push:
+    branches: [master, develop]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'hardware/**'
+      - 'media/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # publication : release et assets
+
+env:
+  PUBLISH_BRANCH: master   # releases ; develop (développement) construit seulement
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.6
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construire firmware/node
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh"
+          idf.py -C firmware/node build
+          grep -q '"chip" *: *"esp32"' firmware/node/build/flasher_args.json
+
+      - name: Conserver les images à flasher
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapa-node-firmware
+          if-no-files-found: error
+          path: |
+            firmware/node/build/flasher_args.json
+            firmware/node/build/bootloader/bootloader.bin
+            firmware/node/build/partition_table/partition-table.bin
+            firmware/node/build/ota_data_initial.bin
+            firmware/node/build/mapa_node.bin
+
+  app:
+    needs: firmware
+    runs-on: macos-latest   # arm64
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer le firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: mapa-node-firmware
+          path: firmware-dist
+
+      - name: Dépendances (Rubber Band statique, Ninja)
+        run: brew install rubberband libsamplerate ninja
+
+      # La libsamplerate.a de brew vise le macOS du runner : recompilée pour macOS 12, comme l'app.
+      # (librubberband.a de brew vise macOS 11, elle convient.)
+      - name: libsamplerate pour macOS 12
+        run: |
+          git clone --depth 1 --branch 0.2.2 https://github.com/libsndfile/libsamplerate.git src-samplerate
+          cmake -S src-samplerate -B build-samplerate -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DLIBSAMPLERATE_EXAMPLES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build build-samplerate --target samplerate
+          echo "SAMPLERATE_LIB=$(find "$PWD/build-samplerate" -name libsamplerate.a | head -1)" >> "$GITHUB_ENV"
+
+      - name: Cache JUCE et cJSON
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('app/CMakeLists.txt') }}
+
+      - name: Configurer
+        run: |
+          cmake -S app -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DMAPA_FIRMWARE_DIR="$PWD/firmware-dist" -DMAPA_SAMPLERATE_LIB="$SAMPLERATE_LIB" | tee configure.log
+          # la hauteur indépendante (Rubber Band) doit être présente dans l'app diffusée
+          grep -q "Rubber Band : " configure.log || { echo "::error::Rubber Band absent : MAPA_HAS_RUBBERBAND=0"; exit 1; }
+
+      - name: Compiler
+        run: cmake --build build --target MapaMaster --parallel 3
+
+      - name: Signer (ad hoc) et vérifier
+        run: |
+          app="build/MapaMaster_artefacts/Release/MAPA Master.app"
+          fw="$app/Contents/Resources/firmware"
+          test -f "$fw/flasher_args.json" && test -f "$fw/mapa_node.bin" && test -f "$fw/bootloader/bootloader.bin"
+          grep -c MAPA_HAS_RUBBERBAND=1 build/build.ninja
+          codesign --force --deep -s - "$app"
+          codesign --verify --deep --strict "$app"
+          lipo -archs "$app/Contents/MacOS/MAPA Master"
+          # promesse de la page de téléchargement : macOS 12 ou plus récent
+          minos=$(otool -l "$app/Contents/MacOS/MAPA Master" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+          echo "macOS minimum : $minos"
+          [ "$minos" = "12.0" ] || { echo "::error::minos $minos au lieu de 12.0"; exit 1; }
+          echo "Version : $(tr -d ' \n' < app/VERSION)"
+
+      - name: Conserver l'app
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAPA-Master-macOS-arm64
+          path: build/MapaMaster_artefacts/Release/
+          if-no-files-found: error
+
+      # Tag et noms d'assets d'après app/VERSION (x.y) ; la build incrémente z. Passer VERSION à X.Y.0 crée
+      # la release vX.Y.0-beta.1 au build vert suivant. ditto garde les bits d'exécution du bundle.
+      # LICENSE et THIRD-PARTY-NOTICES.md dans le zip (GPL v3). latest-macos.json porte x.y.z complet et part
+      # en dernier : le manifeste n'annonce jamais une version dont le zip n'est pas encore en ligne.
+      - name: Publier dans la release (canal bêta)
+        if: github.ref == format('refs/heads/{0}', env.PUBLISH_BRANCH)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver=$(tr -d ' \n' < app/VERSION)
+          mm=${ver%.*}
+          tag="v${mm}.0-beta.1"
+          base="MAPA-${mm}.0-beta"
+          dir="${base}-macOS-arm64"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" --prerelease --title "MAPA $mm bêta" \
+              --notes "Builds automatiques (canal bêta $mm) : MAPA Master pour macOS 12+ (Apple Silicon), firmware des oiseaux inclus. Installation : https://www.ondulab.com/mapa.html" \
+              -R "$GITHUB_REPOSITORY"
+          rm -rf "$dir"; mkdir "$dir"
+          cp -R "build/MapaMaster_artefacts/Release/MAPA Master.app" "$dir/"
+          cp LICENSE THIRD-PARTY-NOTICES.md "$dir/"
+          ditto -c -k --keepParent "$dir" "$dir.zip"
+          printf '{"version":"%s","standalone":"%s.zip"}\n' "$ver" "$dir" > latest-macos.json
+          gh release upload "$tag" "$dir.zip" --clobber -R "$GITHUB_REPOSITORY"
+          gh release upload "$tag" latest-macos.json --clobber -R "$GITHUB_REPOSITORY"

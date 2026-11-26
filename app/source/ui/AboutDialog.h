@@ -29,7 +29,8 @@ inline void showCredits (juce::Component* parent)
     d.show();
 }
 
-inline void show (juce::Component* parent)
+/** onUpdate : ouvre la boîte de mise à jour (MainComponent::showUpdateDialog). */
+inline void show (juce::Component* parent, std::function<void()> onUpdate = {})
 {
     auto& d = MapaDialog::create (parent, "MAPA Master",
         "Version " MAPA_VERSION_STRING " · "_u8 + buildDate() + "\n\n"
@@ -38,6 +39,7 @@ inline void show (juce::Component* parent)
     d.addLink ("Code source", OndulabLinks::kSourceUrl);
     d.addLink ("Signaler un problème"_u8, OndulabLinks::kIssuesUrl);
     d.addLink ("Contact", OndulabLinks::contactUrl());
+    if (onUpdate) d.addAction ("Rechercher une mise à jour…"_u8, [onUpdate] (juce::Component*) { onUpdate(); });
     d.addAction ("Crédits et licences…"_u8, [] (juce::Component* host) { showCredits (host); });
     d.addButton ("Fermer", 0, true);
     d.show();

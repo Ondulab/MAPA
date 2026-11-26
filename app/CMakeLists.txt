@@ -8,11 +8,16 @@ cmake_minimum_required(VERSION 3.22)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MAPA_BASE_VERSION)
 string(STRIP "${MAPA_BASE_VERSION}" MAPA_BASE_VERSION)
 
+# macOS 12 minimum : à fixer AVANT project(), qui crée sinon l'entrée de cache vide (binaire limité au macOS
+# de la machine de build, constaté : minos 27.2). FORCE répare aussi les dossiers build déjà configurés.
+if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "macOS minimum" FORCE)
+endif()
+
 project(MapaMaster VERSION ${MAPA_BASE_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "macOS minimum")
 
 if(APPLE)
     # ar+ranlib sans avertissements « no symbols » (modules JUCE vides), cf. Sp3ctra.
@@ -63,13 +68,22 @@ set(MAPA_PROTOCOL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../protocol")
 # moteur de lecture de l'oiseau (C portable), compilé aussi dans l'app pour la pré-écoute
 set(MAPA_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../firmware/node/main")
 # cJSON (MIT) d'ESP-IDF : la pré-écoute lit les lecteurs avec le même code que l'oiseau (score_json.c)
-if(DEFINED ENV{IDF_PATH})
-    set(MAPA_CJSON_DIR "$ENV{IDF_PATH}/components/json/cJSON")
-else()
-    set(MAPA_CJSON_DIR "$ENV{HOME}/esp/esp-idf/components/json/cJSON")
+# Sans ESP-IDF (CI, première compilation) : la même version que celle d'ESP-IDF 5.5.6 est téléchargée.
+if(NOT MAPA_CJSON_DIR)
+    if(DEFINED ENV{IDF_PATH})
+        set(MAPA_CJSON_DIR "$ENV{IDF_PATH}/components/json/cJSON")
+    else()
+        set(MAPA_CJSON_DIR "$ENV{HOME}/esp/esp-idf/components/json/cJSON")
+    endif()
 endif()
 if(NOT EXISTS "${MAPA_CJSON_DIR}/cJSON.c")
-    message(FATAL_ERROR "cJSON introuvable dans ${MAPA_CJSON_DIR} : installer ESP-IDF (scripts/install_dependencies.sh)")
+    message(STATUS "cJSON absent de ${MAPA_CJSON_DIR} : téléchargement de cJSON 1.7.19 (version d'ESP-IDF 5.5.6)")
+    FetchContent_Declare(cjson
+        GIT_REPOSITORY https://github.com/DaveGamble/cJSON.git
+        GIT_TAG        v1.7.19
+        SOURCE_SUBDIR  _aucun) # sources seulement : pas de add_subdirectory
+    FetchContent_MakeAvailable(cjson)
+    set(MAPA_CJSON_DIR "${cjson_SOURCE_DIR}")
 endif()
 set_source_files_properties("${MAPA_CJSON_DIR}/cJSON.c" PROPERTIES COMPILE_OPTIONS "-w")
 
@@ -108,6 +122,7 @@ target_sources(MapaMaster PRIVATE
     source/ui/FxGraphs.cpp
     source/ui/NodesView.cpp
     source/ui/UsbPanel.cpp
+    source/update/AppUpdater.cpp
     ${MAPA_PROTOCOL_DIR}/mapa_osc.c
     ${MAPA_PROTOCOL_DIR}/mapa_config.c
     ${MAPA_PROTOCOL_DIR}/mapa_fx.c
@@ -183,3 +198,24 @@ function(mapa_link_rubberband target)
     endif()
 endfunction()
 mapa_link_rubberband(MapaMaster)
+
+# ---------------------------------------------------------------------------
+# Firmware des oiseaux intégré (diffusion publique) : -DMAPA_FIRMWARE_DIR=<dossier build ESP-IDF ou copie>
+# contenant flasher_args.json et ses images. Copié dans « MAPA Master.app/Contents/Resources/firmware »,
+# où UsbPanel (carte vierge) et l'onglet Oiseaux (mise à jour Wi-Fi) le trouvent (FirmwareBundle::embeddedDir).
+# Le bundle doit être re-signé après cette copie (CI : codesign ad hoc ; build_app.sh : « Sp3ctra Dev »).
+# ---------------------------------------------------------------------------
+set(MAPA_FIRMWARE_DIR "" CACHE PATH "Dossier build du firmware à intégrer dans l'app (vide : aucun)")
+if(MAPA_FIRMWARE_DIR)
+    if(NOT EXISTS "${MAPA_FIRMWARE_DIR}/flasher_args.json")
+        message(FATAL_ERROR "MAPA_FIRMWARE_DIR=${MAPA_FIRMWARE_DIR} ne contient pas flasher_args.json")
+    endif()
+    message(STATUS "Firmware intégré depuis ${MAPA_FIRMWARE_DIR}")
+    add_custom_command(TARGET MapaMaster POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            -DSRC=${MAPA_FIRMWARE_DIR}
+            -DDST=$<TARGET_BUNDLE_CONTENT_DIR:MapaMaster>/Resources/firmware
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_firmware.cmake
+        COMMENT "Intégration du firmware des oiseaux"
+        VERBATIM)
+endif()

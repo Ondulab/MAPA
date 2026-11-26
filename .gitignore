@@ -30,3 +30,7 @@ tools/mesure/build/
 # Réglages locaux de VS Code (chemins absolus)
 .vscode/
 /tools/ui_test/bin/
+
+# Jamais dans le dépôt : identité de signature, rapports locaux
+signing/
+output/
